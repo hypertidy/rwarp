@@ -156,6 +156,14 @@ chunk's warped pixels in the output.  Swap `read_fn` for any source.
 `warp_buffer()` is the same warp for one window you have already read, from a
 byte-reference fetch, a cache or memory.
 
+At the antimeridian of a global longitude/latitude source, `warp_plan()`
+(`split_antimeridian = TRUE`) reads the two edges of the source where gdalwarp
+reads a full-width strip: 11x fewer pixels for a Pacific view of GEBCO, with the
+same values.  `read_fn` is called per chunk, in turn, so for a remote source
+fetch every window in `plan_windows(plan)` at once first.  With both, that view
+warps in 1.35 s where gdalwarp takes 3.06 s at 0.4 s per request and 5 MB/s.
+The story and the numbers: [design/antimeridian.md](../design/antimeridian.md).
+
 ### CRS strings
 
 The `proj` Rust crate (as of 0.31) requires CRS strings to be recognisable
