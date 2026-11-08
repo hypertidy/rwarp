@@ -1,5 +1,12 @@
 # rwarp (development version)
 
+* `plan_windows()` lists a plan's source windows in the order `warp_exec()`
+  reads them, for fetching them all at once before the warp: `read_fn` is
+  called per chunk, in turn, so over HTTP a reader that prefetches makes its
+  requests overlap. At 0.4 s per request and 5 MB/s, a 384x384 Pacific view
+  of GEBCO warps in 1.35 s this way against 3.06 s for gdalwarp (warp-sandbox
+  `bench/latency-local.R`).
+
 * Built on rwarp (the crate) 0.5.0, with controlledburn 0.3 and bigcurve
   0.3. The R functions give the same results: the crate's 0.4 and 0.5
   changes are in its mesh and weights API, the exact footprint, and new
