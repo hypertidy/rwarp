@@ -162,7 +162,7 @@ reads a full-width strip: 11x fewer pixels for a Pacific view of GEBCO, with the
 same values.  `read_fn` is called per chunk, in turn, so for a remote source
 fetch every window in `plan_windows(plan)` at once first.  With both, that view
 warps in 1.35 s where gdalwarp takes 3.06 s at 0.4 s per request and 5 MB/s.
-The story and the numbers: [design/antimeridian.md](../design/antimeridian.md).
+The story and the numbers: [design/antimeridian.md](https://github.com/hypertidy/rwarp/blob/main/design/antimeridian.md).
 
 ### CRS strings
 
