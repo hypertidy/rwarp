@@ -1,0 +1,52 @@
+# Vector fields
+
+Currents and wind are stored as two bands, `u` and `v`, along some pair of
+axes. Warped as two scalars, each arrow lands in the right place but still
+points along the source's axes. On a polar map, eastward flow then points
+right everywhere, up to 180 degrees wrong. GDAL's warper does this.
+
+`rwarp::turn` warps the pair together and turns each arrow into the target's
+frame:
+
+```rust,ignore
+use rwarp::turn::{warp_pair, TurnField};
+
+// src holds two pixel-interleaved bands, u then v (east and north)
+let t = GenImgProjTransformer::new("EPSG:4326", src_gt, "EPSG:3031", dst_gt)?
+    .with_source_size([src_ncol, src_nrow]);
+let turn = TurnField::for_gen_img(&t, [ncol, nrow]).expect("CRS kinds are known");
+let uv = warp_pair(&t, &src, ncol, nrow, &turn, &WarpOptions::new(ResampleAlg::Bilinear));
+```
+
+The result is interleaved pairs along the target's x and y, or east and
+north on a lon/lat target. The direction is that of the arrow's image on the
+target map. The speed is kept.
+
+## Which way the components point
+
+`PairFrame` says what `u` and `v` mean on the source:
+
+| Frame | Components along | For example |
+|---|---|---|
+| `PairFrame::World` | the source's world axes; east and north on lon/lat | CF `eastward_*`, `northward_*` |
+| `PairFrame::Index` | the source's columns and rows | grid-relative currents on a ROMS or NEMO grid |
+
+`TurnField::for_gen_img` takes `World`. For anything else, `TurnField::new`
+takes any transformer, so it works through
+[geolocation arrays and meshes](curvilinear.md) too. `Index` needs no angle
+variable, as the grid's coordinates give its bearing.
+
+## Missing values
+
+Half a vector can't be turned, so a source pixel missing either component is
+left out of both, and a target pixel is missing in both or neither. For
+floats with no target nodata, missing is NaN.
+
+## Limits
+
+- **Next to a pole.** The components are resampled before they are turned.
+  Within a cell or two of a pole, east and north on a lon/lat source turn
+  quickly, and a kernel there averages arrows measured along different axes.
+- **Geolocation arrays.** The turn is as accurate as the arrays' own
+  interpolation: within 0.4 degrees on a 25 km polar grid, more within ten
+  cells of the pole. With a CRS it is within 1e-4 degrees.

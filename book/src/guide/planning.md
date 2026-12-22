@@ -114,3 +114,13 @@ resumed. You can count the
 COG tiles or Zarr chunks a reprojection touches, pick an overview level
 from the scale before reading, or batch requests across many targets, all
 before any I/O.
+
+## What a view on a screen needs
+
+`rwarp::view::plan_view` answers the same question for a map viewer over a
+source with resolution levels, such as a Zarr with multiscales or a COG with
+overviews. It takes the view, the source's levels and the CRS transforms, and
+returns the chunks to fetch, nearest the centre first, with a level for each
+screen tile. It handles poles, the longitude seam and the edge of a globe.
+`ViewOptions::max_chunks` and `max_cells` set a budget, and `ViewPlan::diff`
+gives what to fetch and drop when the view moves.

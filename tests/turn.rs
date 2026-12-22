@@ -7,7 +7,7 @@ use rwarp::crs::crs_pair;
 use rwarp::geoloc_transform::{GenImgGeolocTransformer, GeolocArrays, GeolocConvention, GeolocOptions, PixelGeo};
 use rwarp::transform::GenImgProjTransformer;
 use rwarp::turn::{warp_pair, PairFrame, TurnField};
-use rwarp::warp::{Nodata, ResampleAlg, SourceBuffer, WarpOptions};
+use rwarp::warp::{DstNodata, Nodata, ResampleAlg, SourceBuffer, WarpOptions};
 
 /// Signed difference of two angles in degrees, in [-180, 180).
 fn dang(a: f64, b: f64) -> f64 {
@@ -248,4 +248,76 @@ fn warp_pair_shares_validity_and_turns() {
     }
     assert!(in_hole > 0 && turned > 50_000, "{in_hole} {turned} {missing}");
     assert!(worst < 1e-4, "worst angle error {worst} degrees");
+}
+
+/// A pixel centre exactly on the source's longitude seam: source x jumps by
+/// 360 degrees there, and a difference taken across the jump turned the
+/// vector the wrong way round. With a 0..360 source the seam has data, so it
+/// showed in `warp_pair` down the whole 0 meridian.
+#[test]
+fn pixels_on_the_longitude_seam() {
+    let n = 81;
+    let dst_gt = [-4.05e6, 1e5, 0.0, 4.05e6, 0.0, -1e5];
+    for west in [0.0, -180.0] {
+        let src_gt = [west, 0.25, 0.0, 90.0, 0.0, -0.25];
+        let t = GenImgProjTransformer::new("EPSG:4326", src_gt, "EPSG:3031", dst_gt)
+            .unwrap()
+            .with_source_size([1440, 720]);
+        let turn = TurnField::for_gen_img(&t, [n, n]).unwrap();
+        let data = [1.0f32, 0.0].repeat(1440 * 720);
+        let src = SourceBuffer { data: &data[..], ncol: 1440, nrow: 720, nbands: 2, col_off: 0, row_off: 0 };
+        let out = warp_pair(&t, &src, n, n, &turn, &WarpOptions::new(ResampleAlg::Bilinear));
+        let (mut on_seam, mut worst) = (0, 0.0f64);
+        for row in 0..n {
+            for col in 0..n {
+                let x = dst_gt[0] + (col as f64 + 0.5) * 1e5;
+                let y = dst_gt[3] - (row as f64 + 0.5) * 1e5;
+                if x.hypot(y) < 2e5 {
+                    continue;
+                }
+                let want = -x.atan2(y).to_degrees();
+                worst = worst.max(dang(turn.angle(col, row), want).abs());
+                let (a, b) = (out[(row * n + col) * 2] as f64, out[(row * n + col) * 2 + 1] as f64);
+                if !a.is_nan() {
+                    worst = worst.max(dang(b.atan2(a).to_degrees(), want).abs());
+                    on_seam += (west == 0.0 && col == n / 2 && y > 0.0) as usize;
+                }
+            }
+        }
+        assert!(worst < 1e-3, "source from {west}: worst angle error {worst} degrees");
+        assert!(west != 0.0 || on_seam > 30, "{on_seam} seam pixels with data");
+    }
+}
+
+/// With nodata per band, a missing vector is each band's own value.
+#[test]
+fn per_band_nodata() {
+    let src_gt = [-180.0, 1.0, 0.0, -40.0, 0.0, -1.0];
+    let dst_gt = [-4e6, 1e5, 0.0, 4e6, 0.0, -1e5];
+    // west: v missing only; east: eastward flow
+    let data: Vec<f32> =
+        (0..360 * 40).flat_map(|i| if i % 360 < 180 { [1.0, -888.0] } else { [1.0, 0.0] }).collect();
+    let src = SourceBuffer { data: &data[..], ncol: 360, nrow: 40, nbands: 2, col_off: 0, row_off: 0 };
+    let t = GenImgProjTransformer::new("EPSG:4326", src_gt, "EPSG:3031", dst_gt)
+        .unwrap()
+        .with_source_size([360, 40]);
+    let turn = TurnField::for_gen_img(&t, [80, 80]).unwrap();
+    let nd = vec![-999.0, -888.0];
+    for dst in [DstNodata::FromSource, DstNodata::PerBand(nd.clone())] {
+        let opts = WarpOptions::new(ResampleAlg::NearestNeighbour)
+            .with_src_nodata(Nodata::PerBand(nd.clone()))
+            .with_dst_nodata(dst);
+        let out = warp_pair(&t, &src, 80, 80, &turn, &opts);
+        let (mut missing, mut turned) = (0, 0);
+        for p in out.chunks(2) {
+            if p[0] == -999.0 {
+                assert_eq!(p[1], -888.0);
+                missing += 1;
+            } else {
+                assert!((p[0].hypot(p[1]) - 1.0).abs() < 1e-5, "{p:?}");
+                turned += 1;
+            }
+        }
+        assert!(missing > 1000 && turned > 1000, "{missing} {turned}");
+    }
 }
