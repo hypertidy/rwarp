@@ -85,8 +85,8 @@ use vaster::inv_geotransform;
 ///
 /// For vector-quantity warps (velocity fields, wind, ocean currents) the
 /// optional [`Transformer::jacobian`] method provides the local frame
-/// rotation needed to correctly reproject `(u, v)` components. Scalar
-/// resampling via `warp_resample` does not call `jacobian`.
+/// rotation needed to correctly reproject `(u, v)` components; see
+/// [`crate::turn`]. Scalar resampling does not call `jacobian`.
 pub trait Transformer {
     fn transform(
         &self,
@@ -474,6 +474,17 @@ impl GenImgProjTransformer {
     /// The longitude source longitudes are wrapped around, if any.
     pub fn center_long(&self) -> Option<f64> {
         self.center
+    }
+
+    /// The source and destination geotransforms.
+    pub fn geotransforms(&self) -> ([f64; 6], [f64; 6]) {
+        (self.src_gt, self.dst_gt)
+    }
+
+    /// Whether the source and destination CRSs are lon/lat in degrees:
+    /// known from [`Self::new`], `None` with [`Self::with_backend`].
+    pub fn geographic(&self) -> (Option<bool>, Option<bool>) {
+        (self.src_geographic, self.dst_geographic)
     }
 
     fn resolve_center_long(&mut self) {
