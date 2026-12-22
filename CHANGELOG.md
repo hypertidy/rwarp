@@ -6,6 +6,25 @@ All notable changes to rwarp. Dates are when the change reached `main`.
 
 ### Added
 
+- `rwarp::turn`: vector components (currents, wind) across a warp.
+  `TurnField` holds per destination pixel the 2x2 map from source-frame
+  components to the destination's world axes (east and north on a
+  lon/lat destination), from `Transformer::jacobian` target to source,
+  inverted, so it needs no CRS and works through geolocation arrays and
+  meshes. `PairFrame::World` takes components along the source's world
+  axes (east/north on lon/lat), `PairFrame::Index` along its index axes
+  (grid-relative components on a model grid, no angle variable needed).
+  Applied as `|(u, v)| * M(u, v) / |M(u, v)|`: direction of the image on
+  the destination map, length kept. A pixel missing either component is
+  missing in both. `warp_pair` warps the pair as one two-band warp under
+  `BandNodata::AnyBand` (GDAL's `UNIFIED_SRC_NODATA=YES` would mix a
+  component's nodata value in), with NaN for missing floats, then turns.
+  `TurnField::for_gen_img` reads the geotransforms and CRS kinds from a
+  `GenImgProjTransformer` (new accessors `geotransforms`, `geographic`).
+  Checked against closed forms on EPSG:3031 and EPSG:3413 (1e-5 and 1e-4
+  degrees); through geolocation arrays on a 25 km polar grid within 0.4
+  degrees, the arrays' own Jacobian accuracy (`tests/turn.rs`). No 3D
+  Cartesian path near poles yet. Design: wxylib design m39, m40.
 - `rwarp::view`: which chunks, at which level, a view on a screen needs
   from a chunked source with resolution levels (a Zarr with multiscales,
   a COG with overviews), as a value, with no I/O. `plan_view` takes a

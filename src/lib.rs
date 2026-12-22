@@ -135,9 +135,9 @@
 //!   by the local Jacobian of the transform at each point — otherwise
 //!   reprojected arrows point in the wrong direction, silently. This is the
 //!   same problem as a north arrow on a projected map: correct only at the
-//!   calibration point, wrong everywhere else. A future `warp_vector()` kernel
-//!   would call [`Transformer::jacobian`] per pixel to rotate `(u, v)` into
-//!   the output frame. See the cogcache design docs for the full discussion.
+//!   calibration point, wrong everywhere else. [`turn::warp_pair`] warps
+//!   `(u, v)` as one two-band warp and turns each destination pixel by the
+//!   inverted [`Transformer::jacobian`] ([`turn::TurnField`]).
 //!
 //! ## GDAL source lineage
 //!
@@ -171,6 +171,7 @@ pub mod plan;
 pub mod view;
 pub mod cutline;
 pub mod warp;
+pub mod turn;
 pub mod weights;
 
 // Re-export the Transformer trait at the crate root so modules can
