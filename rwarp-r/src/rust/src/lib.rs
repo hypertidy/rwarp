@@ -3,7 +3,7 @@ use std::ffi::{CStr, CString, c_char};
 use proj_sys as ffi;
 use rwarp::approx::ApproxTransformer;
 use rwarp::plan::{ChunkOptions, ChunkPlanner, ScaleOrigin};
-use rwarp::transform::{GenImgProjTransformer, Transformer};
+use rwarp::transform::GenImgProjTransformer;
 use rwarp::turn::{warp_pair, PairFrame, TurnField};
 use rwarp::warp::{
     BandNodata, DataType, DstNodata, KernelScaling, ModeTies, Nodata, ResampleAlg, Sample,
@@ -634,6 +634,8 @@ struct ExecArgs<'a> {
     dst_off: [usize; 2],
     dst_size: [usize; 2],
     nb: usize,
+    /// For a vector pair, its frame: turn each chunk's vectors.
+    frame: Option<&'a str>,
     verbose: bool,
 }
 
@@ -668,6 +670,11 @@ fn exec_typed<T: RSample>(a: &ExecArgs, first: Vec<T>, base: &WarpOptions) -> Ve
     let [w, h] = a.dst_size;
     // The fill, from a warp that sees no source (as rwarp::plan::warp_chunks).
     let empty: SourceBuffer<'_, T> = SourceBuffer { data: &[], ncol: 0, nrow: 0, nbands: nb, col_off: 0, row_off: 0 };
+    let mut base = base.clone();
+    if a.frame.is_some() && base.dst_nodata == DstNodata::None && T::from_f64(f64::NAN).is_nan() {
+        // as warp_pair does: a missing vector is NaN, not no flow
+        base.dst_nodata = DstNodata::Value(f64::NAN);
+    }
     let mut o = base.clone();
     o.alg = ResampleAlg::NearestNeighbour;
     o.scaling = KernelScaling::Point;
@@ -677,6 +684,7 @@ fn exec_typed<T: RSample>(a: &ExecArgs, first: Vec<T>, base: &WarpOptions) -> Ve
 
     let nchunk = a.chunks.len() / 8;
     let mut first = Some(first);
+    let mut turn: Option<TurnField> = None;
     for k in 0..nchunk {
         let c = &a.chunks[k * 8..k * 8 + 8];
         let (sw, sh) = (c[6] as usize, c[7] as usize);
@@ -693,7 +701,18 @@ fn exec_typed<T: RSample>(a: &ExecArgs, first: Vec<T>, base: &WarpOptions) -> Ve
             rprintln!("chunk {}/{}: src [{},{}] {}x{} -> dst [{},{}] {}x{}, scale {:.3} {:.3}",
                 k + 1, nchunk, c[4], c[5], sw, sh, c[0], c[1], cw, ch, a.scales[k * 2], a.scales[k * 2 + 1]);
         }
-        let tile: Vec<T> = rwarp::warp::warp(a.t, &buf, cw, ch, &co);
+        let tile: Vec<T> = match a.frame {
+            None => rwarp::warp::warp(a.t, &buf, cw, ch, &co),
+            Some(frame) => {
+                // the two chunks of an antimeridian gap share a turn
+                let (at, size) = ([co.dst_col_off, co.dst_row_off], [cw, ch]);
+                let turn = match turn.take() {
+                    Some(f) if f.offset() == at && f.size() == size => turn.insert(f),
+                    _ => turn.insert(turn_field(a.t.inner(), frame, at, size)),
+                };
+                warp_pair(a.t, &buf, cw, ch, turn, &co)
+            }
+        };
         let (dx, dy) = (c[0] as usize - a.dst_off[0], c[1] as usize - a.dst_off[1]);
         // only the pixels the chunk wrote: the two chunks of an antimeridian
         // gap share a target window (rwarp::plan::merge_tile)
@@ -759,6 +778,7 @@ fn warp_exec_rs(
     band_nodata_: &str,
     mask_band: i32,
     nara: bool,
+    frame: &str,
     verbose: bool,
 ) -> Robj {
     if chunks.len() % 8 != 0 || scales.len() != chunks.len() / 4 {
@@ -771,8 +791,9 @@ fn warp_exec_rs(
         chunks, scales, read_fn: &read_fn, t: &t,
         dst_off: [dst_off[0] as usize, dst_off[1] as usize],
         dst_size: [dst_size[0] as usize, dst_size[1] as usize],
-        nb, verbose,
+        nb, frame: (!frame.is_empty()).then_some(frame), verbose,
     };
+    if a.frame.is_some() && nb != 2 { throw_r_error("a vector field has two bands, u then v"); }
     let mut base = WarpOptions::default();
     base.alg = resample_alg(resample);
     base.mode_ties = mode_ties(mode_ties_);
@@ -829,6 +850,7 @@ fn warp_exec_rs(
             to_r_array(v, w, h, nb)
         }
         Rtype::Raw => {
+            if a.frame.is_some() { throw_r_error("a vector field needs integer or double data from read_fn"); }
             let v = run!(u8);
             if nara {
                 to_nara(&v, w, h, nb, &nodata_of::<u8>(dst_nodata, true))
@@ -956,32 +978,11 @@ fn warp_buffer_rs(
 // A vector pair: warp_pair()
 // ---------------------------------------------------------------------------
 
-/// The destination window at `off` of a transformer's full grid, as a grid
-/// of its own. `TurnField` covers destination pixels from (0, 0), where the
-/// warp's window starts at `WarpOptions::dst_col_off`, `dst_row_off`.
-struct DstWindow<'a> {
-    t: &'a GenImgProjTransformer,
-    off: [f64; 2],
-}
-
-impl Transformer for DstWindow<'_> {
-    fn transform(&self, dst_to_src: bool, x: &mut [f64], y: &mut [f64]) -> Vec<bool> {
-        let shift = |x: &mut [f64], y: &mut [f64], s: f64| {
-            x.iter_mut().for_each(|v| *v += s * self.off[0]);
-            y.iter_mut().for_each(|v| *v += s * self.off[1]);
-        };
-        if dst_to_src { shift(x, y, 1.0); }
-        let ok = self.t.transform(dst_to_src, x, y);
-        if !dst_to_src { shift(x, y, -1.0); }
-        ok
-    }
-}
-
 /// The turn for a destination window. From the exact transformer, not the
 /// approximate one the warp uses: that one is linear between its samples, so
 /// its slope is not the map's.
 fn turn_field(t: &GenImgProjTransformer, frame: &str, off: [usize; 2], size: [usize; 2]) -> TurnField {
-    let (src_gt, g) = t.geotransforms();
+    let (src_gt, dst_gt) = t.geotransforms();
     let (Some(src_geographic), Some(dst_geographic)) = t.geographic() else {
         throw_r_error("can't tell whether src_crs and dst_crs are longitude/latitude");
     };
@@ -990,12 +991,7 @@ fn turn_field(t: &GenImgProjTransformer, frame: &str, off: [usize; 2], size: [us
         "index" => PairFrame::Index,
         _ => throw_r_error(&format!("unsupported frame: {}", frame)),
     };
-    let off = [off[0] as f64, off[1] as f64];
-    let dst_gt = [
-        g[0] + off[0] * g[1] + off[1] * g[2], g[1], g[2],
-        g[3] + off[0] * g[4] + off[1] * g[5], g[4], g[5],
-    ];
-    TurnField::new(&DstWindow { t, off }, frame, dst_gt, dst_geographic, size)
+    TurnField::window(t, frame, dst_gt, dst_geographic, off, size)
 }
 
 /// Internal: the warp and turn behind the R function warp_pair().

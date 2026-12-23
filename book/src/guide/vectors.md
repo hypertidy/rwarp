@@ -48,7 +48,8 @@ floats with no target nodata, missing is NaN.
 ## From R
 
 The R package's [`warp_pair()`](https://hypertidy.github.io/rwarp/r/reference/warp_pair.html)
-does both steps for a window held in memory.
+does both steps for a window held in memory, and `warp_exec()` with
+`frame = "world"` for a whole plan, read chunk by chunk.
 
 ## Limits
 

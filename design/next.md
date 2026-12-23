@@ -1,6 +1,6 @@
 # State and what's next (2026-12-23)
 
-Where rwarp stands as 0.5.2 is prepared, and what to pick up. The
+Where rwarp stands with 0.5.2 published, and what to pick up. The
 long-term framing is in #52 and on the roadmap board
 (<https://github.com/orgs/hypertidy/projects/1>). The open decisions,
 with options and figures, are in [decisions.md](decisions.md).
@@ -10,7 +10,7 @@ This file is a snapshot, so replace it rather than append to it.
 
 | crate | version | date | what |
 |---|---|---|---|
-| rwarp | 0.5.2 | prepared 2026-12-23, not yet published | `warp_pair` at a destination offset fixed; `TurnField::window` |
+| rwarp | 0.5.2 | 2026-12-23 | `warp_pair` at a destination offset fixed; `TurnField::window` |
 | rwarp | 0.5.1 | 2026-12-23 | vector fields, view plans, polygon meshes, second order, adaptive footprints (see the changelog) |
 | rwarp | 0.5.0 | 2026-11-18 | `MeshSet` and NEMO's halos, world-coordinate measure for curvilinear sources, threads (#99; see the changelog) |
 | rwarp | 0.4.1 | 2026-11-16 | `QuadMesh::burn_par`, `Rectilinear::burn_par` (#59, #63) |
@@ -24,8 +24,9 @@ This file is a snapshot, so replace it rather than append to it.
 `v0.4.0` (on `6a4c337`) and `v0.4.1` (on `e4c3e49`) were tagged on
 2026-11-16, each on the commit its crate was published from; `v0.5.0`
 (on `67eb7c4`, #99's merge) on 2026-11-18; `v0.5.1` (on
-`bffe266`, #122's merge) on 2026-12-23. `v0.5.2` goes on the
-commit 0.5.2 is published from.
+`bffe266`, #122's merge) and `v0.5.2` (on `696f2c1`,
+#126's merge) on 2026-12-23. Main is now 0.5.3 (unreleased); a
+breaking change before the next release makes it 0.6.0.
 
 ## Since 0.5.0
 
@@ -60,8 +61,9 @@ By the changelog's 0.5.1 and 0.5.2 sections:
   with pixels on the longitude seam and nodata per band fixed (#120),
   and `TurnField::window` for a destination offset (#125, in 0.5.2).
 - **rwarp-r**: `plan_windows()`, and `antimeridian.md` (#121). It moved
-  to rwarp 0.5.1 on 2026-12-23, which brings #76's fix (#123), and has
-  `warp_pair()` for one window (#124).
+  to rwarp 0.5.1 on 2026-12-23, which brings #76's fix (#123), then to
+  0.5.2. Vector fields: `warp_pair()` for one window (#124), and
+  `warp_exec(frame = )` for a plan.
 - **#76** fixed (#101): with `split_antimeridian`, a full-width window
   with no jump takes GDAL's fill ratio split again.
 
@@ -85,12 +87,10 @@ By the changelog's 0.5.1 and 0.5.2 sections:
 
 ## Next, in order
 
-1. **The rest of vector fields in rwarp-r**: `warp_pair()` warps one
-   window; a pair through `warp_exec()`, chunk by chunk, isn't there yet.
-   For `dst_off` it shifts the transformer itself, which rwarp 0.5.2's
-   `warp_pair` refuses: when moving to 0.5.2, replace `DstWindow` in
-   `rwarp-r/src/rust/src/lib.rs` with `TurnField::window`.
-   The threads aren't bound either.
+1. **The threads in rwarp-r**, not bound yet, and the turn's speed: it
+   takes most of a vector warp (2.2 of 2.4 s for a million pixels), as
+   `jacobian` transforms each pixel's neighbours on their own rather
+   than a row at a time.
 2. **Vectors next to a pole**: within a cell or two of one, a lon/lat
    source's components should be resampled as three-dimensional
    Cartesian ones, then turned (`src/turn.rs`; wxylib design m40).
