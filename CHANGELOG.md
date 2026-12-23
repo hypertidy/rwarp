@@ -2,6 +2,8 @@
 
 All notable changes to rwarp. Dates are when the change reached `main`.
 
+## 0.5.2 (unreleased)
+
 ## 0.5.1 (2026-12-23)
 
 Vector fields (currents, wind) warped with their directions turned into

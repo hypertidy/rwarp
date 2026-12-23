@@ -166,3 +166,35 @@ test_that("plan_windows lists every chunk's source window in exec order", {
   expect_equal(unname(w), do.call(rbind, seen), ignore_attr = TRUE)
   expect_equal(nrow(plan_windows(NULL)), 0L)
 })
+
+test_that("split_antimeridian keeps the fill ratio split where there is no jump (#76)", {
+  ## vapour's sst.tif onto a polar grid covering all of it: the crate's
+  ## gdalwarp fixture narrow_stere_bilinear, where gdalwarp makes 9 chunks
+  sgt <- c(140, 0.07, 0, -39.997222067892665, 0, -0.0700038891049503); sdim <- c(143L, 286L)
+  dgt <- c(1660000, 10000, 0, -2550000, 0, -10000)
+  plan <- function(split) warp_plan("EPSG:4326", sgt, sdim, "EPSG:3031", dgt,
+                                    dst_size = c(207L, 247L), resample = "bilinear",
+                                    min_fill_ratio = 0.5, min_dst_size = 100L,
+                                    src_nodata = TRUE, working_type = "Float32",
+                                    split_antimeridian = split)
+  expect_length(plan(FALSE)[[1]], 9L)
+  expect_identical(plan(TRUE), plan(FALSE))
+})
+
+test_that("a narrow source's plan split at the far meridian warps to the same values", {
+  ## the target also covers the meridian opposite the source, where source x
+  ## jumps, so split_antimeridian plans other chunks than gdalwarp's rule
+  sgt <- c(140, 0.07, 0, -40, 0, -0.07); sdim <- c(143L, 286L)
+  dgt <- c(-4e6, 1e4, 0, 4e6, 0, -1e4)
+  src <- matrix(as.double(seq_len(prod(sdim))), sdim[2], sdim[1], byrow = TRUE)
+  read_fn <- function(xoff, yoff, xsize, ysize)
+    as.vector(t(src[yoff + seq_len(ysize), xoff + seq_len(xsize), drop = FALSE]))
+  ex <- function(split) {
+    plan <- warp_plan("EPSG:4326", sgt, sdim, "EPSG:3031", dgt, dst_size = c(800L, 800L),
+                      min_fill_ratio = 0.5, min_dst_size = 100L, split_antimeridian = split)
+    warp_exec(plan, read_fn, "EPSG:4326", sgt, "EPSG:3031", dgt, max_error = 0)
+  }
+  a <- ex(TRUE)
+  expect_gt(sum(!is.na(a)), 10000)
+  expect_identical(a, ex(FALSE))
+})

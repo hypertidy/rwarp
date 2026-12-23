@@ -1,10 +1,11 @@
 # Speed against GDAL
 
-Status: measured 2026-11-06, when 0.3.2 was the latest release; added to
-main 2026-12-23, not rerun, with line numbers as of 2026-11-06. Measurements, a code reading, and a
-model. Parked: no optimisation work started. Measured through the R package (hypertidy/rwarp#56)
-in mdsumner/warp-sandbox (`bench/`), which compares rwarp with GDAL on the same
-request at the same overview level.
+Status: measured 2026-11-06, when 0.3.2 was the latest release; added to main
+2026-12-23, not rerun, with line numbers as of 2026-11-06. Measurements, a
+code reading, and a model. Parked: no optimisation work started. Measured
+through the R package (hypertidy/rwarp#56) in mdsumner/warp-sandbox
+(`bench/`), which compares rwarp with GDAL on the same request at the same
+overview level.
 
 ## Measured
 
