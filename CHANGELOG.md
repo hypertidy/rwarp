@@ -2,6 +2,8 @@
 
 All notable changes to rwarp. Dates are when the change reached `main`.
 
+## 0.5.3 (unreleased)
+
 ## 0.5.2 (2026-12-23)
 
 A fix for vector fields: `turn::warp_pair` on part of a larger
