@@ -1,6 +1,6 @@
 # State and what's next (2026-12-23)
 
-Where rwarp stands as 0.5.1 is prepared, and what to pick up. The
+Where rwarp stands with 0.5.1 published, and what to pick up. The
 long-term framing is in #52 and on the roadmap board
 (<https://github.com/orgs/hypertidy/projects/1>). The open decisions,
 with options and figures, are in [decisions.md](decisions.md).
@@ -10,7 +10,7 @@ This file is a snapshot, so replace it rather than append to it.
 
 | crate | version | date | what |
 |---|---|---|---|
-| rwarp | 0.5.1 | prepared 2026-12-23, not yet published | vector fields, view plans, polygon meshes, second order, adaptive footprints (see the changelog) |
+| rwarp | 0.5.1 | 2026-12-23 | vector fields, view plans, polygon meshes, second order, adaptive footprints (see the changelog) |
 | rwarp | 0.5.0 | 2026-11-18 | `MeshSet` and NEMO's halos, world-coordinate measure for curvilinear sources, threads (#99; see the changelog) |
 | rwarp | 0.4.1 | 2026-11-16 | `QuadMesh::burn_par`, `Rectilinear::burn_par` (#59, #63) |
 | rwarp | 0.4.0 | 2026-11-12 | controlledburn 0.3.1 (breaking for rwarp: its types are in rwarp's API); N6 recorded |
@@ -22,8 +22,9 @@ This file is a snapshot, so replace it rather than append to it.
 
 `v0.4.0` (on `6a4c337`) and `v0.4.1` (on `e4c3e49`) were tagged on
 2026-11-16, each on the commit its crate was published from; `v0.5.0`
-(on `67eb7c4`, #99's merge) on 2026-11-18. `v0.5.1` goes on the commit
-0.5.1 is published from.
+(on `67eb7c4`, #99's merge) on 2026-11-18; `v0.5.1` (on
+`bffe266`, #122's merge) on 2026-12-23. Main is now 0.5.2 (unreleased);
+a breaking change before the next release makes it 0.6.0.
 
 ## Since 0.5.0
 
@@ -56,8 +57,10 @@ By the changelog's 0.5.1 section:
   needs.
 - **Vector fields**: `rwarp::turn` (#119), `TurnField` and `warp_pair`,
   with pixels on the longitude seam and nodata per band fixed (#120).
-- **rwarp-r**: `plan_windows()`, and `antimeridian.md` (#121).
-- **#76** fixed (#101); Open says what rwarp-r needs for it.
+- **rwarp-r**: `plan_windows()`, and `antimeridian.md` (#121). It moved
+  to rwarp 0.5.1 on 2026-12-23, which brings #76's fix.
+- **#76** fixed (#101): with `split_antimeridian`, a full-width window
+  with no jump takes GDAL's fill ratio split again.
 
 ## Open
 
@@ -76,16 +79,10 @@ By the changelog's 0.5.1 section:
   so the spherical maps against ESMF differ by those cells, `S` to
   3.8e-3 at 5 degrees; see #41). Reading UGRID, MPAS and ICON files is
   wxylib's.
-- **#76** is fixed in the crate (#101; 0.5.1): with
-  `split_antimeridian`, a full-width window with no jump takes GDAL's
-  fill ratio split again. rwarp-r gets it with its next crate update;
-  its docs already say `split_antimeridian = FALSE` is gdalwarp's plan,
-  which stays true.
 
 ## Next, in order
 
-1. **rwarp-r on 0.5.1**, once it is published (see Gotchas). It brings
-   #76's fix; `warp_pair` and the threads aren't bound yet.
+1. **Binding `warp_pair` and the threads in rwarp-r**, neither bound yet.
 2. **Vectors next to a pole**: within a cell or two of one, a lon/lat
    source's components should be resampled as three-dimensional
    Cartesian ones, then turned (`src/turn.rs`; wxylib design m40).
