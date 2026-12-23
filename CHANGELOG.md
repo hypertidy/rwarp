@@ -2,7 +2,26 @@
 
 All notable changes to rwarp. Dates are when the change reached `main`.
 
-## 0.5.1 (unreleased)
+## 0.5.1 (2026-12-23)
+
+Vector fields (currents, wind) warped with their directions turned into
+the target's frame, view plans for chunked sources with resolution
+levels, conservative weights to and from polygon meshes, second-order
+conservative remapping, and exact footprints refined to a tolerance.
+
+Upgrading from 0.5.0:
+
+- No public item is removed or has a new signature. controlledburn 0.3.3
+  is now the minimum.
+- Point kernels, the GDAL box footprint and affine sources are unchanged.
+  Mesh burns and weights on curvilinear grids change in rounding, and
+  where a segment starts or ends within rounding of a cell's corner (see
+  Fixed).
+- Plans with `ChunkOptions::split_antimeridian` and the fill ratio split
+  change for a source the target covers whole with no jump in it: they
+  are now gdalwarp's (#76).
+- A debug build now panics on a non-convex mesh cell the equal-area split
+  can't measure exactly (decision N2). No such cell is known.
 
 ### Added
 
