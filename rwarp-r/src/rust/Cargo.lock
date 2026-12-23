@@ -62,9 +62,9 @@ dependencies = [
 
 [[package]]
 name = "controlledburn"
-version = "0.3.2"
+version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "50ecc9a9733d3c0acca87d302cf74e6bba48d5839c82a37942bb1262b5af6530"
+checksum = "cbba8a5973a9e57b01c6f77d922cf78170975466832e0bc5fc4695188fb1599c"
 
 [[package]]
 name = "crc32fast"
@@ -288,9 +288,9 @@ dependencies = [
 
 [[package]]
 name = "rwarp"
-version = "0.5.0"
+version = "0.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "afbf7939f02bc52feb3fd4b4316528bbb8c86d248ccba9355ddf98e9ba0715ba"
+checksum = "1baf92396260e2ab049479258f966a2f26bbfb69d46adbd907533930981414d5"
 dependencies = [
  "bigcurve",
  "controlledburn",

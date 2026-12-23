@@ -7,10 +7,16 @@
   of GEBCO warps in 1.35 s this way against 3.06 s for gdalwarp (warp-sandbox
   `bench/latency-local.R`).
 
-* Built on rwarp (the crate) 0.5.0, with controlledburn 0.3 and bigcurve
-  0.3. The R functions give the same results: the crate's 0.4 and 0.5
-  changes are in its mesh and weights API, the exact footprint, and new
-  functions on several threads, which the package doesn't bind yet.
+* `warp_plan()` with `split_antimeridian = TRUE` and a `min_fill_ratio`
+  no longer loses the fill ratio split where the source is narrow and the
+  destination covers all of it, with no antimeridian to split at (#76).
+  Such a warp was planned as one chunk; it now splits as gdalwarp does.
+
+* Built on rwarp (the crate) 0.5.1, with controlledburn 0.3 and bigcurve
+  0.3. Apart from the plans above, the R functions give the same results:
+  the crate's other changes in 0.4 and 0.5 are in its mesh and weights API,
+  the exact footprint, vector fields, view plans, and new functions on
+  several threads, which the package doesn't bind yet.
 
 * rwarp has a hex logo, drawn from rwarp's own output: MUR sea surface
   temperature warped to Antarctic polar stereographic in a regular grid of
