@@ -87,10 +87,12 @@ By the changelog's 0.5.1 and 0.5.2 sections:
 
 ## Next, in order
 
-1. **The threads in rwarp-r**, not bound yet, and the turn's speed: it
-   takes most of a vector warp (2.2 of 2.4 s for a million pixels), as
-   `jacobian` transforms each pixel's neighbours on their own rather
-   than a row at a time.
+1. **In rwarp-r**: the interpolated turn (`TurnField::approx`, in 0.5.3),
+   as an argument of `warp_pair()` and `warp_exec()`, once 0.5.3 is
+   published; and the threads, not bound yet. The exact turn takes most
+   of a vector warp (2.2 of 2.4 s for a million pixels), all of it in
+   five coordinate conversions per pixel. Passing them a row at a time
+   wouldn't help, as `CrsTransform` converts one point at a time.
 2. **Vectors next to a pole**: within a cell or two of one, a lon/lat
    source's components should be resampled as three-dimensional
    Cartesian ones, then turned (`src/turn.rs`; wxylib design m40).

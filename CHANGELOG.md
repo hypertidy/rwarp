@@ -4,6 +4,15 @@ All notable changes to rwarp. Dates are when the change reached `main`.
 
 ## 0.5.3 (unreleased)
 
+### Added
+
+- `TurnField::approx` and `TurnField::for_gen_img_approx`: the turn
+  interpolated between exact pixels, to about a given error in degrees.
+  For a 1000x1000 target at 0.01 degrees it is 8 times faster than the
+  exact turn over the whole south polar cap, and 45 to 150 times on
+  targets away from a pole. The exact turn, still what the other
+  constructors make, is unchanged.
+
 ## 0.5.2 (2026-12-23)
 
 A fix for vector fields: `turn::warp_pair` on part of a larger

@@ -141,6 +141,56 @@ impl TurnField {
         Self { m, off, size }
     }
 
+    /// [`Self::window`], exact at some pixels and interpolated between them,
+    /// to about `max_error` degrees of direction: for the turn what
+    /// [`ApproxTransformer`](crate::approx::ApproxTransformer) is for
+    /// positions. The exact turn transforms five points per pixel, most of a
+    /// vector warp's time; at 0.01 degrees this takes a small part of that,
+    /// more of it over a pole.
+    ///
+    /// Blocks of up to 64 pixels are interpolated from their corners where
+    /// that is within `max_error` at nine points (the middles of the block,
+    /// of its edges and of its quarters). Where it isn't, as near a pole, or
+    /// where one of the points has no source position, the block is split in
+    /// four, down to single pixels. So the error is checked at those points,
+    /// not everywhere. It can reach twice a loose bound (0.1 degrees) in a
+    /// few pixels beside a pole, and a map that is rough between pixels, such
+    /// as noisy geolocation arrays, needs the exact turn. A `max_error` of 0
+    /// is [`Self::window`].
+    pub fn approx(
+        t: &impl Transformer,
+        frame: PairFrame,
+        dst_gt: [f64; 6],
+        dst_geographic: bool,
+        off: [usize; 2],
+        size: [usize; 2],
+        max_error: f64,
+    ) -> Self {
+        if max_error.is_nan() || max_error <= 0.0 {
+            return Self::window(t, frame, dst_gt, dst_geographic, off, size);
+        }
+        let [ncol, nrow] = size;
+        let mut b = Blocks {
+            exact: |col: usize, row: usize| {
+                cell(t, frame, &dst_gt, dst_geographic, (off[0] + col) as f64 + 0.5, (off[1] + row) as f64 + 0.5)
+            },
+            m: vec![[f64::NAN; 4]; ncol * nrow],
+            done: vec![false; ncol * nrow],
+            ncol,
+            max_error: max_error.to_radians(),
+        };
+        // neighbouring blocks share their edge pixels
+        let starts = |n: usize| (0..n.saturating_sub(1).max(1)).step_by(BLOCK);
+        if ncol > 0 && nrow > 0 {
+            for r in starts(nrow) {
+                for c in starts(ncol) {
+                    b.fill([c, r], [(c + BLOCK).min(ncol - 1), (r + BLOCK).min(nrow - 1)]);
+                }
+            }
+        }
+        Self { m: b.m, off, size }
+    }
+
     /// The turn for world-axis components through a
     /// [`GenImgProjTransformer`], whose geotransforms and CRS kinds it
     /// knows. `None` if it was built with
@@ -153,11 +203,23 @@ impl TurnField {
     /// [`Self::for_gen_img`] for a window of the destination, as
     /// [`Self::window`].
     pub fn for_gen_img_window(t: &GenImgProjTransformer, off: [usize; 2], size: [usize; 2]) -> Option<Self> {
+        Self::for_gen_img_approx(t, off, size, 0.0)
+    }
+
+    /// [`Self::for_gen_img_window`], interpolated to about `max_error`
+    /// degrees, as [`Self::approx`].
+    pub fn for_gen_img_approx(
+        t: &GenImgProjTransformer,
+        off: [usize; 2],
+        size: [usize; 2],
+        max_error: f64,
+    ) -> Option<Self> {
         let (src_gt, dst_gt) = t.geotransforms();
         let (Some(src_geographic), Some(dst_geographic)) = t.geographic() else {
             return None;
         };
-        Some(Self::window(t, PairFrame::World { src_gt, src_geographic }, dst_gt, dst_geographic, off, size))
+        let frame = PairFrame::World { src_gt, src_geographic };
+        Some(Self::approx(t, frame, dst_gt, dst_geographic, off, size, max_error))
     }
 
     /// Destination size, `[ncol, nrow]`.
@@ -210,6 +272,92 @@ impl TurnField {
             (p[0], p[1]) = turn_one(m, p[0], p[1], nodata);
         }
     }
+}
+
+/// The largest block [`TurnField::approx`] interpolates across, in pixels.
+const BLOCK: usize = 64;
+
+/// The state of [`TurnField::approx`]: matrices so far, and which of them
+/// are exact.
+struct Blocks<F> {
+    exact: F,
+    m: Vec<[f64; 4]>,
+    done: Vec<bool>,
+    ncol: usize,
+    /// Radians.
+    max_error: f64,
+}
+
+impl<F: Fn(usize, usize) -> [f64; 4]> Blocks<F> {
+    fn at(&mut self, col: usize, row: usize) -> [f64; 4] {
+        let i = row * self.ncol + col;
+        if !self.done[i] {
+            self.m[i] = (self.exact)(col, row);
+            self.done[i] = true;
+        }
+        self.m[i]
+    }
+
+    /// Fill the block between two opposite corner pixels, both included.
+    fn fill(&mut self, [c0, r0]: [usize; 2], [c1, r1]: [usize; 2]) {
+        let corners = [self.at(c0, r0), self.at(c1, r0), self.at(c0, r1), self.at(c1, r1)];
+        if c1 - c0 < 2 && r1 - r0 < 2 {
+            return;
+        }
+        let (w, h) = ((c1 - c0).max(1) as f64, (r1 - r0).max(1) as f64);
+        let between = |c: usize, r: usize| -> [f64; 4] {
+            let (x, y) = ((c - c0) as f64 / w, (r - r0) as f64 / h);
+            std::array::from_fn(|k| {
+                let top = corners[0][k] + (corners[1][k] - corners[0][k]) * x;
+                let bottom = corners[2][k] + (corners[3][k] - corners[2][k]) * x;
+                top + (bottom - top) * y
+            })
+        };
+        let (cm, rm) = ((c0 + c1) / 2, (r0 + r1) / 2);
+        // The middles, a split's new corners, then the quarter points, its
+        // blocks' middles: where the turn is an even rotation across the
+        // block, the error is nil at the middles and largest near those.
+        let (ca, cb, ra, rb) = ((c0 + cm) / 2, (cm + c1) / 2, (r0 + rm) / 2, (rm + r1) / 2);
+        let middles = [(cm, rm), (cm, r0), (cm, r1), (c0, rm), (c1, rm)];
+        let quarters = [(ca, ra), (cb, ra), (ca, rb), (cb, rb)];
+        let good = middles.iter().chain(&quarters).all(|&(c, r)| {
+            let m = self.at(c, r);
+            // a NaN fails
+            direction_error(&between(c, r), &m) <= self.max_error
+        });
+        if good {
+            for r in r0..=r1 {
+                for c in c0..=c1 {
+                    let i = r * self.ncol + c;
+                    if !self.done[i] {
+                        self.m[i] = between(c, r);
+                    }
+                }
+            }
+            return;
+        }
+        // a side one pixel long has nothing to split
+        let cols = if cm > c0 { vec![(c0, cm), (cm, c1)] } else { vec![(c0, c1)] };
+        let rows = if rm > r0 { vec![(r0, rm), (rm, r1)] } else { vec![(r0, r1)] };
+        for &(ra, rb) in &rows {
+            for &(ca, cb) in &cols {
+                self.fill([ca, ra], [cb, rb]);
+            }
+        }
+    }
+}
+
+/// The largest angle, in radians, between the images of one vector under
+/// `a` and `b`, over the two axes and the two diagonals. NaN if either has
+/// a NaN.
+fn direction_error(a: &[f64; 4], b: &[f64; 4]) -> f64 {
+    let angle = |u: f64, v: f64| {
+        let (p, q) = ((a[0] * u + a[1] * v, a[2] * u + a[3] * v), (b[0] * u + b[1] * v, b[2] * u + b[3] * v));
+        (p.0 * q.1 - p.1 * q.0).atan2(p.0 * q.0 + p.1 * q.1).abs()
+    };
+    let e = [angle(1.0, 0.0), angle(0.0, 1.0), angle(1.0, 1.0), angle(1.0, -1.0)];
+    // f64::max would drop a NaN
+    e.into_iter().fold(0.0, |w, v| if v > w || v.is_nan() { v } else { w })
 }
 
 /// Warp a vector pair and turn it: `src` holds two pixel-interleaved bands,

@@ -25,6 +25,18 @@ target map. The speed is kept.
 For a tile of a larger target, warped with `WarpOptions::with_dst_offset`,
 make the turn with `TurnField::for_gen_img_window` at the same offset.
 
+## Speed
+
+The turn is exact at every pixel by default, and takes most of the time.
+`TurnField::for_gen_img_approx(&t, [0, 0], [ncol, nrow], 0.01)` interpolates
+it instead, to about 0.01 degrees here:
+
+| 1000x1000 target | Exact | 0.01 degrees |
+|---|---|---|
+| EPSG:3031, the whole polar cap | 2.3 s | 0.28 s |
+| EPSG:3031, 1000 km away from the pole | 2.3 s | 0.02 s |
+| World Mercator (EPSG:3857) | 0.8 s | 0.01 s |
+
 ## Which way the components point
 
 `PairFrame` says what `u` and `v` mean on the source:

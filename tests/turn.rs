@@ -5,7 +5,7 @@
 
 use rwarp::crs::crs_pair;
 use rwarp::geoloc_transform::{GenImgGeolocTransformer, GeolocArrays, GeolocConvention, GeolocOptions, PixelGeo};
-use rwarp::transform::GenImgProjTransformer;
+use rwarp::transform::{GenImgProjTransformer, Transformer};
 use rwarp::turn::{warp_pair, PairFrame, TurnField};
 use rwarp::warp::{DstNodata, KernelScaling, Nodata, ResampleAlg, SourceBuffer, WarpOptions};
 
@@ -373,4 +373,93 @@ fn turn_for_another_window_panics() {
     let turn = TurnField::for_gen_img(&t, [2, 2]).unwrap();
     let src = SourceBuffer { data: &[1.0f32, 0.0][..], ncol: 1, nrow: 1, nbands: 2, col_off: 0, row_off: 0 };
     warp_pair(&t, &src, 2, 2, &turn, &WarpOptions::default().with_dst_offset(50, 50));
+}
+
+/// Largest angle in degrees between `a`'s and `b`'s images of eight
+/// directions, over the pixels exact in both; panics where `a` has no turn
+/// and `b`, the exact one, does.
+fn worst_direction(a: &TurnField, b: &TurnField) -> f64 {
+    let (mut worst, mut n) = (0.0f64, 0);
+    let [ncol, nrow] = b.size();
+    for row in 0..nrow {
+        for col in 0..ncol {
+            let (p, q) = (a.matrix(col, row), b.matrix(col, row));
+            if q[0].is_nan() {
+                continue;
+            }
+            n += 1;
+            for k in 0..8 {
+                let (s, c) = (k as f64 * 22.5).to_radians().sin_cos();
+                let at = |m: &[f64; 4]| (m[2] * c + m[3] * s).atan2(m[0] * c + m[1] * s).to_degrees();
+                let d = dang(at(&p), at(&q)).abs();
+                assert!(!d.is_nan(), "no turn at ({col}, {row})");
+                worst = worst.max(d);
+            }
+        }
+    }
+    assert!(n > 0);
+    worst
+}
+
+/// The interpolated turn is within about its bound of the exact one: over a
+/// pole, on a target whose turn is an even rotation along rows (where the
+/// interpolation is exact at a block's middle whatever its error), across
+/// the source's longitude seam, on one with corners outside the projection,
+/// for a window at an offset, and on grids a pixel or two wide.
+#[test]
+fn approximate_turn_is_within_its_bound() {
+    let polar = [-4e6, 2.5e4, 0.0, 4e6, 0.0, -2.5e4];
+    let disc = [-1.5e7, 1e5, 0.0, 1.5e7, 0.0, -1e5];
+    let north = [-4e6, 25e3, 0.0, 4e6, 0.0, -25e3];
+    let seam = [0.0, 0.25, 0.0, 90.0, 0.0, -0.25];
+    let ll = [-180.0, 1.125, 0.0, 89.0, 0.0, -0.1];
+    let laea = "+proj=laea +lat_0=-17 +lon_0=0";
+    let cases = [
+        ("pole", "EPSG:4326", LL_GT, "EPSG:3031", polar, [0, 0], [320, 320]),
+        ("rotation", "EPSG:3413", north, "EPSG:4326", ll, [0, 0], [320, 200]),
+        ("seam", "EPSG:4326", seam, "EPSG:3031", polar, [0, 0], [321, 161]),
+        ("disc", "EPSG:4326", LL_GT, laea, disc, [0, 0], [300, 300]),
+        ("offset", "EPSG:4326", LL_GT, "EPSG:3031", polar, [150, 33], [70, 129]),
+        ("row", "EPSG:4326", LL_GT, "EPSG:3031", polar, [3, 90], [200, 1]),
+        ("column", "EPSG:4326", LL_GT, "EPSG:3031", polar, [90, 3], [2, 200]),
+        ("pixel", "EPSG:4326", LL_GT, "EPSG:3031", polar, [90, 3], [1, 1]),
+    ];
+    for (name, src_crs, src_gt, dst_crs, dst_gt, off, size) in cases {
+        let t = GenImgProjTransformer::new(src_crs, src_gt, dst_crs, dst_gt).unwrap();
+        let exact = TurnField::for_gen_img_window(&t, off, size).unwrap();
+        if name == "disc" {
+            assert!(exact.matrix(0, 0)[0].is_nan() && !exact.matrix(150, 150)[0].is_nan());
+        }
+        for bound in [0.1, 0.01, 0.001] {
+            let turn = TurnField::for_gen_img_approx(&t, off, size, bound).unwrap();
+            assert_eq!((turn.offset(), turn.size()), (off, size));
+            let worst = worst_direction(&turn, &exact);
+            // the disc has a pole off a block's checks: twice the loose bound
+            let allow = if name == "disc" { 2.0 } else { 1.25 };
+            assert!(worst < allow * bound, "{name}: {worst} degrees for a bound of {bound}");
+        }
+        let turn = TurnField::for_gen_img_approx(&t, off, size, 0.0).unwrap();
+        assert_eq!(worst_direction(&turn, &exact), 0.0, "{name}: a bound of 0 is exact");
+    }
+}
+
+/// It is worth having: a small part of the transforms the exact turn makes.
+#[test]
+fn approximate_turn_transforms_few_points() {
+    struct Count<'a>(&'a GenImgProjTransformer, std::cell::Cell<usize>);
+    impl Transformer for Count<'_> {
+        fn transform(&self, dst_to_src: bool, x: &mut [f64], y: &mut [f64]) -> Vec<bool> {
+            self.1.set(self.1.get() + x.len());
+            self.0.transform(dst_to_src, x, y)
+        }
+    }
+    let dst_gt = [1e6, 1e4, 0.0, 3e6, 0.0, -1e4];
+    let t = GenImgProjTransformer::new("EPSG:4326", LL_GT, "EPSG:3031", dst_gt).unwrap();
+    let c = Count(&t, Default::default());
+    let frame = PairFrame::World { src_gt: LL_GT, src_geographic: true };
+    TurnField::new(&c, frame, dst_gt, false, [256, 256]);
+    let exact = c.1.replace(0);
+    TurnField::approx(&c, frame, dst_gt, false, [0, 0], [256, 256], 0.01);
+    let approx = c.1.get();
+    assert!(approx * 5 < exact, "{approx} points against {exact}");
 }
