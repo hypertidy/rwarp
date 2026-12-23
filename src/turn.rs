@@ -100,13 +100,15 @@ pub struct TurnField {
     /// `y' = c u + d v`), one per destination pixel, rows from the top;
     /// NaN where the pixel has no source position.
     m: Vec<[f64; 4]>,
+    /// The first pixel's column and row in the transformer's grid.
+    off: [usize; 2],
     size: [usize; 2],
 }
 
 impl TurnField {
     /// The turn for destination pixels `(0..ncol, 0..nrow)` of `t`, whose
     /// destination grid is `dst_gt`, lon/lat in degrees if
-    /// `dst_geographic`.
+    /// `dst_geographic`. For part of that grid, see [`Self::window`].
     pub fn new(
         t: &impl Transformer,
         frame: PairFrame,
@@ -114,14 +116,29 @@ impl TurnField {
         dst_geographic: bool,
         size: [usize; 2],
     ) -> Self {
+        Self::window(t, frame, dst_gt, dst_geographic, [0, 0], size)
+    }
+
+    /// The turn for a window of the destination, `size` pixels
+    /// (`[ncol, nrow]`) from column and row `off` of `t`'s grid, for a warp
+    /// with [`WarpOptions::with_dst_offset`]. `dst_gt` is still the whole
+    /// grid's.
+    pub fn window(
+        t: &impl Transformer,
+        frame: PairFrame,
+        dst_gt: [f64; 6],
+        dst_geographic: bool,
+        off: [usize; 2],
+        size: [usize; 2],
+    ) -> Self {
         let [ncol, nrow] = size;
         let mut m = Vec::with_capacity(ncol * nrow);
-        for row in 0..nrow {
-            for col in 0..ncol {
+        for row in off[1]..off[1] + nrow {
+            for col in off[0]..off[0] + ncol {
                 m.push(cell(t, frame, &dst_gt, dst_geographic, col as f64 + 0.5, row as f64 + 0.5));
             }
         }
-        Self { m, size }
+        Self { m, off, size }
     }
 
     /// The turn for world-axis components through a
@@ -130,11 +147,17 @@ impl TurnField {
     /// [`GenImgProjTransformer::with_backend`], which does not say whether
     /// either side is lon/lat: use [`TurnField::new`] then.
     pub fn for_gen_img(t: &GenImgProjTransformer, size: [usize; 2]) -> Option<Self> {
+        Self::for_gen_img_window(t, [0, 0], size)
+    }
+
+    /// [`Self::for_gen_img`] for a window of the destination, as
+    /// [`Self::window`].
+    pub fn for_gen_img_window(t: &GenImgProjTransformer, off: [usize; 2], size: [usize; 2]) -> Option<Self> {
         let (src_gt, dst_gt) = t.geotransforms();
         let (Some(src_geographic), Some(dst_geographic)) = t.geographic() else {
             return None;
         };
-        Some(Self::new(t, PairFrame::World { src_gt, src_geographic }, dst_gt, dst_geographic, size))
+        Some(Self::window(t, PairFrame::World { src_gt, src_geographic }, dst_gt, dst_geographic, off, size))
     }
 
     /// Destination size, `[ncol, nrow]`.
@@ -142,7 +165,13 @@ impl TurnField {
         self.size
     }
 
-    /// The matrix at a destination pixel (see the field docs); NaN where
+    /// The first pixel's `[column, row]` in the transformer's destination
+    /// grid: `[0, 0]` unless made with [`Self::window`].
+    pub fn offset(&self) -> [usize; 2] {
+        self.off
+    }
+
+    /// The matrix at a pixel of the turn's window (see the field docs); NaN where
     /// the pixel has no source position.
     pub fn matrix(&self, col: usize, row: usize) -> [f64; 4] {
         self.m[row * self.size[0] + col]
@@ -185,7 +214,9 @@ impl TurnField {
 
 /// Warp a vector pair and turn it: `src` holds two pixel-interleaved bands,
 /// `u` then `v`, and `turn` is the turn for the same transformer and
-/// destination size.
+/// destination window. With a destination offset in `opts`
+/// ([`WarpOptions::with_dst_offset`]) that is a [`TurnField::window`] at the
+/// same offset.
 ///
 /// The pair goes through one two-band warp, so both components get the
 /// same kernel weights, under [`BandNodata::AnyBand`] whatever `opts` says:
@@ -198,6 +229,11 @@ impl TurnField {
 /// its own band's value.
 ///
 /// Returns `dst_ncol * dst_nrow` turned pairs, interleaved.
+///
+/// # Panics
+///
+/// If `src` doesn't have two bands, or `turn`'s size or offset isn't the
+/// warp's: another window's turn would point the vectors the wrong way.
 pub fn warp_pair<T: Sample>(
     t: &impl Transformer,
     src: &SourceBuffer<'_, T>,
@@ -208,6 +244,11 @@ pub fn warp_pair<T: Sample>(
 ) -> Vec<T> {
     assert_eq!(src.nbands, 2, "warp_pair takes two bands, u then v");
     assert_eq!(turn.size, [dst_ncol, dst_nrow], "the turn must match the destination size");
+    assert_eq!(
+        turn.off,
+        [opts.dst_col_off, opts.dst_row_off],
+        "the turn must match the destination offset (see TurnField::window)"
+    );
     let mut o = opts.clone();
     o.band_nodata = BandNodata::AnyBand;
     let mut fill = [0, 1].map(|b| match &o.dst_nodata {

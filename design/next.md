@@ -84,9 +84,9 @@ By the changelog's 0.5.1 section:
 
 1. **The rest of vector fields in rwarp-r**: `warp_pair()` warps one
    window; a pair through `warp_exec()`, chunk by chunk, isn't there yet.
-   The crate's `warp_pair` gives the wrong turn, silently, when
-   `WarpOptions::dst_col_off` or `dst_row_off` is set, as `TurnField`
-   covers pixels from (0, 0); rwarp-r shifts the transformer itself.
+   For `dst_off` it shifts the transformer itself, which rwarp 0.5.2's
+   `warp_pair` refuses: when moving to 0.5.2, replace `DstWindow` in
+   `rwarp-r/src/rust/src/lib.rs` with `TurnField::window`.
    The threads aren't bound either.
 2. **Vectors next to a pole**: within a cell or two of one, a lon/lat
    source's components should be resampled as three-dimensional

@@ -7,7 +7,7 @@ use rwarp::crs::crs_pair;
 use rwarp::geoloc_transform::{GenImgGeolocTransformer, GeolocArrays, GeolocConvention, GeolocOptions, PixelGeo};
 use rwarp::transform::GenImgProjTransformer;
 use rwarp::turn::{warp_pair, PairFrame, TurnField};
-use rwarp::warp::{DstNodata, Nodata, ResampleAlg, SourceBuffer, WarpOptions};
+use rwarp::warp::{DstNodata, KernelScaling, Nodata, ResampleAlg, SourceBuffer, WarpOptions};
 
 /// Signed difference of two angles in degrees, in [-180, 180).
 fn dang(a: f64, b: f64) -> f64 {
@@ -320,4 +320,57 @@ fn per_band_nodata() {
         }
         assert!(missing > 1000 && turned > 1000, "{missing} {turned}");
     }
+}
+
+/// A destination window at an offset is that part of the whole warp, bit for
+/// bit, on a projected target and on a lon/lat one (whose turn depends on
+/// the latitude too).
+#[test]
+fn window_at_an_offset_is_part_of_the_whole() {
+    let ll_gt = [-180.0, 1.0, 0.0, -40.0, 0.0, -1.0];
+    let sp_gt = [-4e6, 1e5, 0.0, 4e6, 0.0, -1e5];
+    let cases = [
+        ("EPSG:4326", ll_gt, [360, 40], "EPSG:3031", sp_gt, [80, 80], [10, 45], [20, 15]),
+        ("EPSG:3031", sp_gt, [80, 80], "EPSG:4326", [-180.0, 5.0, 0.0, -60.0, 0.0, -2.5], [72, 10], [30, 5], [20, 4]),
+    ];
+    for (src_crs, src_gt, [sw, sh], dst_crs, dst_gt, whole, off, size) in cases {
+        let t = GenImgProjTransformer::new(src_crs, src_gt, dst_crs, dst_gt)
+            .unwrap()
+            .with_source_size([sw, sh]);
+        let data: Vec<f64> = (0..sw * sh * 2).map(|i| (i as f64 * 0.7).sin() + 0.1).collect();
+        let src = SourceBuffer { data: &data[..], ncol: sw, nrow: sh, nbands: 2, col_off: 0, row_off: 0 };
+        // no widening: its scale is estimated over the window warped
+        let opts = WarpOptions::new(ResampleAlg::Bilinear).with_scaling(KernelScaling::Point);
+
+        let turn = TurnField::for_gen_img(&t, whole).unwrap();
+        assert_eq!(turn.offset(), [0, 0]);
+        let all = warp_pair(&t, &src, whole[0], whole[1], &turn, &opts);
+        let turn = TurnField::for_gen_img_window(&t, off, size).unwrap();
+        assert_eq!((turn.offset(), turn.size()), (off, size));
+        let part = warp_pair(&t, &src, size[0], size[1], &turn, &opts.clone().with_dst_offset(off[0], off[1]));
+
+        let mut n = 0;
+        for row in 0..size[1] {
+            for col in 0..size[0] {
+                for b in 0..2 {
+                    let p = part[(row * size[0] + col) * 2 + b];
+                    let a = all[((row + off[1]) * whole[0] + col + off[0]) * 2 + b];
+                    assert_eq!(p.to_bits(), a.to_bits(), "{dst_crs} ({col}, {row}) band {b}: {p} {a}");
+                    n += !p.is_nan() as usize;
+                }
+            }
+        }
+        assert!(n > 100, "{dst_crs}: {n} values");
+    }
+}
+
+/// A turn for the grid's first pixels on a warp at an offset: it used to
+/// turn every vector by another pixel's angle.
+#[test]
+#[should_panic(expected = "the turn must match the destination offset")]
+fn turn_for_another_window_panics() {
+    let t = GenImgProjTransformer::new("EPSG:4326", LL_GT, "EPSG:3031", SOUTH_GT).unwrap();
+    let turn = TurnField::for_gen_img(&t, [2, 2]).unwrap();
+    let src = SourceBuffer { data: &[1.0f32, 0.0][..], ncol: 1, nrow: 1, nbands: 2, col_off: 0, row_off: 0 };
+    warp_pair(&t, &src, 2, 2, &turn, &WarpOptions::default().with_dst_offset(50, 50));
 }
