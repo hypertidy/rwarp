@@ -10,6 +10,9 @@ these changed in rwarp 0.4 or 0.5. 0.4's changes are in the mesh and weights API
 (controlledburn's types); 0.5's are in the mesh module, the exact footprint and
 new functions on several threads, with `warp()`'s rows reorganised for the
 threads and its values the same bit for bit. The package uses none of them.
+`warp_pair()` uses `turn::warp_pair`, `turn::TurnField` and `turn::PairFrame`,
+new in 0.5.1. `TurnField` covers destination pixels from (0, 0), so for `dst_off`
+the package shifts the transformer it is made from (`DstWindow`).
 0.5.1 changes plans with `split_antimeridian` and a fill ratio, for a source
 the target covers whole with no jump in it (#76); its other changes are new
 modules and functions. The package's earlier tests pass unchanged on 0.5.1.

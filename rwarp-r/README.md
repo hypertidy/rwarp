@@ -122,6 +122,7 @@ ds$close()
 | `warp_plan()` | Compute source windows for a destination grid (no I/O) |
 | `warp_exec()` | Execute a plan with a user-supplied read function |
 | `warp_buffer()` | Warp one source window you already have, as `warp_exec()` does each chunk |
+| `warp_pair()` | Warp a vector field (currents, wind), its arrows turned into the target's frame |
 | `warp_resample()` | Deprecated: use `warp_buffer()` |
 | `pixel_transform()` | Map destination pixels to fractional source pixel coords |
 | `crs_describe()` | Describe a CRS string in all PROJ output formats |

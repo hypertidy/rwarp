@@ -49,6 +49,7 @@ reference:
       - plan_windows
       - warp_exec
       - warp_buffer
+      - warp_pair
   - title: Utilities
     desc: Pixel coordinate transforms and CRS diagnostics.
     contents:

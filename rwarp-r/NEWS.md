@@ -1,5 +1,11 @@
 # rwarp (development version)
 
+* New `warp_pair()` warps a vector field (currents, wind): two bands, `u`
+  then `v`, resampled together, with each arrow turned into the
+  destination's frame and its speed kept. Warped as two scalar bands, as
+  gdalwarp does, arrows keep pointing along the source's axes, up to 180
+  degrees wrong on a polar map.
+
 * `plan_windows()` lists a plan's source windows in the order `warp_exec()`
   reads them, for fetching them all at once before the warp: `read_fn` is
   called per chunk, in turn, so over HTTP a reader that prefetches makes its
@@ -15,7 +21,7 @@
 * Built on rwarp (the crate) 0.5.1, with controlledburn 0.3 and bigcurve
   0.3. Apart from the plans above, the R functions give the same results:
   the crate's other changes in 0.4 and 0.5 are in its mesh and weights API,
-  the exact footprint, vector fields, view plans, and new functions on
+  the exact footprint, view plans, and new functions on
   several threads, which the package doesn't bind yet.
 
 * rwarp has a hex logo, drawn from rwarp's own output: MUR sea surface
