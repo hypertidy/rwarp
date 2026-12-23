@@ -29,6 +29,24 @@
 //! components pointing different ways; that case needs the components
 //! resampled as 3D Cartesian ones first (not here yet).
 //!
+//! ```
+//! use rwarp::transform::GenImgProjTransformer;
+//! use rwarp::turn::{warp_pair, TurnField};
+//! use rwarp::warp::{ResampleAlg, SourceBuffer, WarpOptions};
+//!
+//! // eastward and northward currents, 1 degree, south of 40S, interleaved
+//! let uv = [0.2f32, 0.0].repeat(360 * 40);
+//! let src = SourceBuffer { data: &uv[..], ncol: 360, nrow: 40, nbands: 2, col_off: 0, row_off: 0 };
+//! let src_gt = [0.0, 1.0, 0.0, -40.0, 0.0, -1.0];
+//! let dst_gt = [-4e6, 1e5, 0.0, 4e6, 0.0, -1e5];
+//! let t = GenImgProjTransformer::new("EPSG:4326", src_gt, "EPSG:3031", dst_gt)?
+//!     .with_source_size([360, 40]);
+//! let turn = TurnField::for_gen_img(&t, [80, 80]).expect("CRS kinds are known");
+//! let out = warp_pair(&t, &src, 80, 80, &turn, &WarpOptions::new(ResampleAlg::Bilinear));
+//! assert_eq!(out.len(), 80 * 80 * 2);
+//! # Ok::<(), String>(())
+//! ```
+//!
 //! Design: wxylib design m39 (the turn, checked against Copernicus Marine
 //! products) and m40 (why it lives here, value kinds, 3D currents).
 
@@ -51,6 +69,7 @@ fn metres_per_degree(lat: f64) -> (f64, f64) {
 
 /// What the two component bands mean on the source.
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub enum PairFrame {
     /// Along the source's world axes: `u` along +x, `v` along +y of the
     /// source geotransform. For a lon/lat source that is east and north
@@ -145,13 +164,18 @@ impl TurnField {
     pub fn apply_planar<T: Sample>(&self, u: &mut [T], v: &mut [T], nodata: Option<f64>) {
         assert!(u.len() == self.m.len() && v.len() == self.m.len(), "slices must match the turn's size");
         for ((a, b), m) in u.iter_mut().zip(v.iter_mut()).zip(&self.m) {
-            (*a, *b) = turn_one(m, *a, *b, nodata);
+            (*a, *b) = turn_one(m, *a, *b, [nodata; 2]);
         }
     }
 
     /// As [`Self::apply_planar`], for pixel-interleaved `(u, v)` pairs,
     /// as [`warp`] returns them for a two-band source.
     pub fn apply_interleaved<T: Sample>(&self, uv: &mut [T], nodata: Option<f64>) {
+        self.apply_pairs(uv, [nodata; 2]);
+    }
+
+    /// [`Self::apply_interleaved`] with a nodata value for each component.
+    fn apply_pairs<T: Sample>(&self, uv: &mut [T], nodata: [Option<f64>; 2]) {
         assert!(uv.len() == 2 * self.m.len(), "pairs must match the turn's size");
         for (p, m) in uv.chunks_exact_mut(2).zip(&self.m) {
             (p[0], p[1]) = turn_one(m, p[0], p[1], nodata);
@@ -170,7 +194,8 @@ impl TurnField {
 /// vector (GDAL's `UNIFIED_SRC_NODATA=YES` does the first, its default
 /// does the second at a mask edge with nearest). For a float type with no
 /// destination nodata, missing pixels are NaN rather than zero, which would
-/// read as calm water.
+/// read as calm water. With nodata per band, each component is missing as
+/// its own band's value.
 ///
 /// Returns `dst_ncol * dst_nrow` turned pairs, interleaved.
 pub fn warp_pair<T: Sample>(
@@ -185,34 +210,34 @@ pub fn warp_pair<T: Sample>(
     assert_eq!(turn.size, [dst_ncol, dst_nrow], "the turn must match the destination size");
     let mut o = opts.clone();
     o.band_nodata = BandNodata::AnyBand;
-    let mut fill = match &o.dst_nodata {
+    let mut fill = [0, 1].map(|b| match &o.dst_nodata {
         DstNodata::Value(v) => Some(*v),
-        DstNodata::PerBand(v) => v.first().copied(),
+        DstNodata::PerBand(v) => v.get(b).copied(),
         DstNodata::None => None,
         DstNodata::FromSource => match &o.src_nodata {
             Nodata::Value(v) => Some(*v),
-            Nodata::PerBand(v) => v.first().copied(),
+            Nodata::PerBand(v) => v.get(b).copied(),
             Nodata::None => None,
         },
-    };
-    if fill.is_none() && T::from_f64(f64::NAN).is_nan() {
+    });
+    if fill == [None; 2] && T::from_f64(f64::NAN).is_nan() {
         o.dst_nodata = DstNodata::Value(f64::NAN);
-        fill = Some(f64::NAN);
+        fill = [Some(f64::NAN); 2];
     }
     let mut out = warp(t, src, dst_ncol, dst_nrow, &o);
-    turn.apply_interleaved(&mut out, fill.filter(|v| !v.is_nan()));
+    turn.apply_pairs(&mut out, fill.map(|f| f.filter(|v| !v.is_nan())));
     out
 }
 
 /// One pair through matrix `m`, with the missing rule of
 /// [`TurnField::apply_planar`].
 #[inline]
-fn turn_one<T: Sample>(m: &[f64; 4], a: T, b: T, nodata: Option<f64>) -> (T, T) {
+fn turn_one<T: Sample>(m: &[f64; 4], a: T, b: T, nodata: [Option<f64>; 2]) -> (T, T) {
     let (x, y) = (a.to_f64(), b.to_f64());
-    let missing = |z: f64| z.is_nan() || nodata == Some(z);
-    if missing(x) || missing(y) {
-        let f = T::from_f64(nodata.unwrap_or(f64::NAN));
-        return (f, f);
+    let missing = |z: f64, nd: Option<f64>| z.is_nan() || nd == Some(z);
+    if missing(x, nodata[0]) || missing(y, nodata[1]) {
+        let f = |nd: Option<f64>| T::from_f64(nd.unwrap_or(f64::NAN));
+        return (f(nodata[0]), f(nodata[1]));
     }
     let (p, q) = (m[0] * x + m[1] * y, m[2] * x + m[3] * y);
     let w = p.hypot(q);
@@ -224,11 +249,11 @@ fn turn_one<T: Sample>(m: &[f64; 4], a: T, b: T, nodata: Option<f64>) -> (T, T) 
     }
     let k = x.hypot(y) / w;
     // a turned value that lands on nodata is moved off it, as the warp does
-    let put = |z: f64| {
+    let put = |z: f64, nd: Option<f64>| {
         let s = T::from_f64(z);
-        if nodata == Some(s.to_f64()) { s.step_off() } else { s }
+        if nd == Some(s.to_f64()) { s.step_off() } else { s }
     };
-    (put(p * k), put(q * k))
+    (put(p * k, nodata[0]), put(q * k, nodata[1]))
 }
 
 /// The matrix at destination pixel `(x, y)` (pixel coordinates).

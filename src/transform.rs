@@ -144,24 +144,37 @@ pub trait Transformer {
     /// Scalar resampling via `warp_resample` does not call this method.
     ///
     /// The default implementation uses central finite differences (step 1e-5).
+    /// Where the output jumps within a step, as source x does at a
+    /// longitude seam, it takes the one-sided difference on the side
+    /// without the jump.
     /// Implementors with analytic Jacobians (e.g. from `proj_factors`) should
     /// override for accuracy and performance.
     fn jacobian(&self, dst_to_src: bool, x: f64, y: f64) -> Option<[[f64; 2]; 2]> {
         let h = 1e-5_f64;
 
-        let mut xp = [x + h, x - h];
-        let mut yp = [y,     y    ];
-        let okx = self.transform(dst_to_src, &mut xp, &mut yp);
-        if !okx[0] || !okx[1] { return None; }
-        let dxdx = (xp[0] - xp[1]) / (2.0 * h);
-        let dydx = (yp[0] - yp[1]) / (2.0 * h);
-
-        let mut xq = [x,     x    ];
-        let mut yq = [y + h, y - h];
-        let oky = self.transform(dst_to_src, &mut xq, &mut yq);
-        if !oky[0] || !oky[1] { return None; }
-        let dxdy = (xq[0] - xq[1]) / (2.0 * h);
-        let dydy = (yq[0] - yq[1]) / (2.0 * h);
+        // d(out)/d(in) along the input step (hx, hy)
+        let along = |hx: f64, hy: f64| -> Option<[f64; 2]> {
+            let mut xs = [x + hx, x - hx];
+            let mut ys = [y + hy, y - hy];
+            let ok = self.transform(dst_to_src, &mut xs, &mut ys);
+            if !ok[0] || !ok[1] { return None; }
+            let d = [xs[0] - xs[1], ys[0] - ys[1]];
+            // Over half a pixel (or unit) in 2e-5: a jump, or a very steep
+            // map. A jump is all on one side of the point.
+            if d[0].abs().max(d[1].abs()) > 0.5 {
+                let (mut x0, mut y0) = ([x], [y]);
+                if self.transform(dst_to_src, &mut x0, &mut y0)[0] {
+                    let fwd = [xs[0] - x0[0], ys[0] - y0[0]];
+                    let bwd = [x0[0] - xs[1], y0[0] - ys[1]];
+                    let (nf, nb) = (fwd[0].hypot(fwd[1]), bwd[0].hypot(bwd[1]));
+                    if nf < 0.1 * nb { return Some([fwd[0] / h, fwd[1] / h]); }
+                    if nb < 0.1 * nf { return Some([bwd[0] / h, bwd[1] / h]); }
+                }
+            }
+            Some([d[0] / (2.0 * h), d[1] / (2.0 * h)])
+        };
+        let [dxdx, dydx] = along(h, 0.0)?;
+        let [dxdy, dydy] = along(0.0, h)?;
 
         Some([[dxdx, dxdy], [dydx, dydy]])
     }

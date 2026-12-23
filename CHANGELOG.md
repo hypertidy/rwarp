@@ -21,6 +21,7 @@ All notable changes to rwarp. Dates are when the change reached `main`.
   component's nodata value in), with NaN for missing floats, then turns.
   `TurnField::for_gen_img` reads the geotransforms and CRS kinds from a
   `GenImgProjTransformer` (new accessors `geotransforms`, `geographic`).
+  With nodata per band, a missing vector is each band's own value.
   Checked against closed forms on EPSG:3031 and EPSG:3413 (1e-5 and 1e-4
   degrees); through geolocation arrays on a 25 km polar grid within 0.4
   degrees, the arrays' own Jacobian accuracy (`tests/turn.rs`). No 3D
@@ -269,6 +270,12 @@ All notable changes to rwarp. Dates are when the change reached `main`.
 
 ### Fixed
 
+- `Transformer::jacobian`'s default no longer takes its difference across a
+  jump, such as source x at a longitude seam: there it uses the side
+  without one. At a pixel centre exactly on the seam the derivative had
+  been the jump's, which would turn a vector the wrong way round (with a
+  0..360 source, the whole 0 meridian of a polar grid with an odd number of
+  columns). Everywhere else it is the same bit for bit.
 - The curvilinear walk (`QuadMesh::burn`, `cover_ring`, `ring_to_index`)
   no longer loses a segment that starts an ulp off a corner (found by the
   N5 property tests). Such a point can be owned, to rounding, by a cell

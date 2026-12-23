@@ -11,6 +11,7 @@
 - [Transformers](guide/transformers.md)
 - [Planning reads](guide/planning.md)
 - [Resampling](guide/resampling.md)
+- [Vector fields](guide/vectors.md)
 - [Conservative weights](guide/weights.md)
 - [Curvilinear grids](guide/curvilinear.md)
 - [Cutlines](guide/cutline.md)

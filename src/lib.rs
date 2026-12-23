@@ -66,6 +66,7 @@
 //! | [`cutline`] | `Cutline`: polygon limiting the source pixels used, as a per-pixel density | `GDALWarpCutlineMaskerEx`, `TransformCutlineToSource` |
 //! | [`weights`] | `exact_weights`, `Weights`: conservative remapping weights from the exact footprint as values (ESMF `conserve`), normalised (`FracArea`, `DestArea`) and applied | none (ESMF `ESMF_RegridWeightGen`, SCRIP) |
 //! | [`warp`] | Resampling kernels (one-pass generic `Sample` kernel with GDAL's downsampling widening, area-weighted average and mode, and a per-band `i32` point-kernel reference) | `gdalwarpkernel.cpp` |
+//! | [`turn`] | `TurnField`, `warp_pair`: vector components (currents, wind) turned into the destination's frame across a warp | none (GDAL warps the components as two scalars) |
 //!
 //! ## Validation status
 //!
