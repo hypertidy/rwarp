@@ -22,6 +22,9 @@ The result is interleaved pairs along the target's x and y, or east and
 north on a lon/lat target. The direction is that of the arrow's image on the
 target map. The speed is kept.
 
+For a tile of a larger target, warped with `WarpOptions::with_dst_offset`,
+make the turn with `TurnField::for_gen_img_window` at the same offset.
+
 ## Which way the components point
 
 `PairFrame` says what `u` and `v` mean on the source:

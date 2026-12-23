@@ -4,6 +4,20 @@ All notable changes to rwarp. Dates are when the change reached `main`.
 
 ## 0.5.2 (unreleased)
 
+### Added
+
+- `TurnField::window` and `TurnField::for_gen_img_window`: the turn for a
+  window of the destination, to go with `WarpOptions::with_dst_offset`, and
+  `TurnField::offset`.
+
+### Fixed
+
+- `turn::warp_pair` with a destination offset turned each vector by the
+  angle at another pixel, as a `TurnField` always started at the grid's
+  first one. It now panics unless the turn is for the same window. A turn
+  made from a transformer shifted by hand, the way round this in 0.5.1,
+  panics too: use `TurnField::window`.
+
 ## 0.5.1 (2026-12-23)
 
 Vector fields (currents, wind) warped with their directions turned into
