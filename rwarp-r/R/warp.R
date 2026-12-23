@@ -309,11 +309,18 @@ warp_plan <- function(
 #'   band, pixels whose bands all equal `dst_nodata` are transparent.
 #' @param verbose Print a line per chunk.  Default `FALSE`.
 #' @param nodata Deprecated: sets both `src_nodata` and `dst_nodata`.
+#' @param frame For a vector field (currents, wind): what its two bands, `u`
+#'   then `v`, are along on the source, `"world"` or `"index"` as for
+#'   [warp_pair()].  Each arrow is then turned into the destination's frame, as
+#'   `warp_pair()` does, chunk by chunk.  `nbands` is 2, `band_nodata` isn't
+#'   used (a vector missing either component is missing in both), and
+#'   `resample` must be one `warp_pair()` takes.  `NULL` (the default) warps
+#'   the bands as scalars.
 #'
 #' @return See `output`.  The matrix/array is in standard R orientation
 #'   (row 1 at the top).
 #'
-#' @seealso [warp_plan()], [warp_resample()]
+#' @seealso [warp_plan()], [warp_buffer()], [warp_pair()]
 #' @export
 #' @examples
 #' ## a smooth global field held in memory, warped to south polar
@@ -381,7 +388,8 @@ warp_exec <- function(
     max_error   = 0.125,
     output      = c("array", "nara"),
     verbose     = FALSE,
-    nodata      = NULL) {
+    nodata      = NULL,
+    frame       = NULL) {
   if (!is.null(nodata)) {
     .Deprecated(msg = "warp_exec(nodata = ) is deprecated; use src_nodata and dst_nodata")
     src_nodata <- dst_nodata <- nodata
@@ -394,6 +402,14 @@ warp_exec <- function(
   resample <- match.arg(resample, c("near", "bilinear", "cubic", "cubicspline",
                                     "lanczos", "average", "mode", "min", "max",
                                     "med", "rms"))
+  if (!is.null(frame)) {
+    frame <- match.arg(frame, c("world", "index"))
+    resample <- match.arg(resample, pair_kernels)
+    if (missing(nbands)) nbands <- 2L
+    if (nbands != 2) stop("a vector field (frame = ) has two bands, u then v, not ", nbands)
+    if (!is.null(mask_band)) stop("mask_band can't be used with frame: the two bands are u and v")
+    if (output == "nara") stop("output = \"nara\" can't be used with frame")
+  }
   if (is.null(dst_size)) stop("dst_size is needed (the plan has no dst_size attribute)")
   dst_off <- attr(plan, "dst_off")
   if (is.null(dst_off)) dst_off <- c(0L, 0L)
@@ -423,6 +439,7 @@ warp_exec <- function(
     band_nodata,
     if (is.null(mask_band)) 0L else as.integer(mask_band),
     output == "nara",
+    if (is.null(frame)) "" else frame,
     isTRUE(verbose)
   )
 }
@@ -576,6 +593,10 @@ band_sequential <- function(src, src_size) {
   list(src = src, size = src_size, nbands = nbands)
 }
 
+## The kernels that average whole vectors; the others pick each component's
+## value on its own.
+pair_kernels <- c("near", "bilinear", "cubic", "cubicspline", "lanczos", "average")
+
 #' Warp a vector field: currents, wind
 #'
 #' Warps the two components of a vector field and turns each arrow into the
@@ -629,7 +650,8 @@ band_sequential <- function(src, src_size) {
 #'   top: the components along the destination's x and y, or east and north for
 #'   a longitude/latitude destination.
 #'
-#' @seealso [warp_plan()] for the window to read, [warp_buffer()] for scalars.
+#' @seealso [warp_exec()] with `frame` for a whole plan read chunk by chunk,
+#'   [warp_plan()] for the window to read, [warp_buffer()] for scalars.
 #' @export
 #' @examples
 #' ## eastward flow at 0.2 m/s south of 40S, warped to south polar
@@ -665,8 +687,7 @@ warp_pair <- function(
     dst_nodata  = NA,
     max_error   = 0.125) {
   frame    <- match.arg(frame)
-  resample <- match.arg(resample, c("near", "bilinear", "cubic", "cubicspline",
-                                    "lanczos", "average"))
+  resample <- match.arg(resample, pair_kernels)
   scaling  <- match.arg(scaling)
   if (!(is.integer(src) || is.double(src))) {
     stop("src must be an integer or double vector or array")

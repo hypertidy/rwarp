@@ -22,7 +22,8 @@ warp_exec(
   max_error = 0.125,
   output = c("array", "nara"),
   verbose = FALSE,
-  nodata = NULL
+  nodata = NULL,
+  frame = NULL
 )
 }
 \arguments{
@@ -85,6 +86,14 @@ band, pixels whose bands all equal \code{dst_nodata} are transparent.}
 \item{verbose}{Print a line per chunk.  Default \code{FALSE}.}
 
 \item{nodata}{Deprecated: sets both \code{src_nodata} and \code{dst_nodata}.}
+
+\item{frame}{For a vector field (currents, wind): what its two bands, \code{u}
+then \code{v}, are along on the source, \code{"world"} or \code{"index"} as for
+\code{\link[=warp_pair]{warp_pair()}}.  Each arrow is then turned into the destination's frame, as
+\code{warp_pair()} does, chunk by chunk.  \code{nbands} is 2, \code{band_nodata} isn't
+used (a vector missing either component is missing in both), and
+\code{resample} must be one \code{warp_pair()} takes.  \code{NULL} (the default) warps
+the bands as scalars.}
 }
 \value{
 See \code{output}.  The matrix/array is in standard R orientation
@@ -153,5 +162,5 @@ ds$close()
 }
 }
 \seealso{
-\code{\link[=warp_plan]{warp_plan()}}, \code{\link[=warp_resample]{warp_resample()}}
+\code{\link[=warp_plan]{warp_plan()}}, \code{\link[=warp_buffer]{warp_buffer()}}, \code{\link[=warp_pair]{warp_pair()}}
 }

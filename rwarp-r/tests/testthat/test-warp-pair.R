@@ -126,3 +126,99 @@ test_that("errors are clear", {
   expect_error(wp(east, scaling = "fixed"), "scale")
   expect_error(wp(east, dst_off = c(-1L, 0L)), "dst_off")
 })
+
+## ---- warp_exec(frame = ): a plan, chunk by chunk ----
+
+g_gt  <- c(-180, 1, 0, 90, 0, -1)
+g_dim <- c(360L, 180L)
+reader <- function(src) {
+  function(xoff, yoff, xsize, ysize) {
+    w <- src[yoff + seq_len(ysize), xoff + seq_len(xsize), , drop = FALSE]
+    c(t(w[, , 1]), t(w[, , 2]))
+  }
+}
+field <- local({
+  lon <- matrix(-179.5 + 0:359, 180, 360, byrow = TRUE) * pi / 180
+  lat <- matrix(89.5 - 0:179, 180, 360) * pi / 180
+  array(c(sin(2 * lon) * cos(lat) + 0.3, cos(3 * lon) * sin(lat)), c(180, 360, 2))
+})
+
+test_that("a plan of many chunks gives warp_pair()'s vectors", {
+  ## no widening: its scale is each chunk's own. The exact transformer: the
+  ## approximate one interpolates along each chunk's own rows.
+  tile <- function(off, size) {
+    warp_plan(ll, g_gt, g_dim, sp, dst_gt, dst_off = off, dst_size = size,
+              resample = "bilinear", scaling = "point")
+  }
+  plan <- tile(c(0L, 0L), dst_dim)
+  offs <- expand.grid(x = c(0L, 20L, 40L, 60L), y = c(0L, 20L, 40L, 60L))
+  plan[[1]] <- unlist(Map(function(x, y) tile(c(x, y), c(20L, 20L))[[1]], offs$x, offs$y),
+                      recursive = FALSE)
+  expect_gte(length(plan[[1]]), 16L)
+  for (type in c("double", "integer")) {
+    src <- field
+    if (type == "integer") src[] <- round(1e4 * src)
+    storage.mode(src) <- type
+    a <- warp_exec(plan, reader(src), ll, g_gt, sp, dst_gt, frame = "world", max_error = 0)
+    b <- warp_pair(src, ll, g_gt, sp, dst_gt, dst_size = dst_dim, src_dim = g_dim,
+                   resample = "bilinear", scaling = "point", max_error = 0)
+    expect_type(a, type)
+    expect_identical(is.na(a), is.na(b))
+    expect_equal(a, b, tolerance = 1e-9)
+  }
+})
+
+test_that("the two chunks of an antimeridian gap make one field", {
+  dst <- "+proj=laea +lat_0=-17 +lon_0=180"
+  gt <- c(-1.5e6, 62500, 0, 1.5e6, 0, -62500)
+  dm <- c(48L, 48L)
+  plan <- warp_plan(ll, g_gt, g_dim, dst, gt, dst_size = dm, resample = "near",
+                    scaling = "point", split_antimeridian = TRUE)
+  ## the gap's two chunks have one target window, and one turn
+  target <- vapply(plan[[1]], function(ch) c(ch$dst_xoff, ch$dst_yoff), integer(2))
+  expect_equal(sum(duplicated(t(target))), 1L)
+  a <- warp_exec(plan, reader(field), ll, g_gt, dst, gt, frame = "world", max_error = 0)
+  b <- warp_pair(field, ll, g_gt, dst, gt, dst_size = dm, src_dim = g_dim,
+                 scaling = "point", max_error = 0)
+  expect_false(anyNA(a))
+  expect_identical(a, b)
+})
+
+test_that("a planned window at dst_off, and components on the grid's axes", {
+  plan <- warp_plan(ll, g_gt, g_dim, sp, dst_gt, dst_off = c(10L, 45L), dst_size = c(20L, 15L),
+                    resample = "bilinear", scaling = "point")
+  for (frame in c("world", "index")) {
+    a <- warp_exec(plan, reader(field), ll, g_gt, sp, dst_gt, frame = frame, max_error = 0)
+    b <- warp_pair(field, ll, g_gt, sp, dst_gt, dst_size = dst_dim, src_dim = g_dim, frame = frame,
+                   resample = "bilinear", scaling = "point", max_error = 0)
+    expect_equal(a, b[45 + 1:15, 10 + 1:20, ], tolerance = 1e-9, label = frame)
+  }
+})
+
+test_that("missing vectors in a plan", {
+  half <- field
+  half[, 1:180, 2] <- NA
+  plan <- warp_plan(ll, g_gt, g_dim, sp, dst_gt, dst_size = dst_dim)
+  run <- function(src, ...) warp_exec(plan, reader(src), ll, g_gt, sp, dst_gt, frame = "world", ...)
+  a <- run(half)
+  expect_identical(is.na(a[, , 1]), is.na(a[, , 2]))
+  expect_gt(sum(is.na(a[, , 1])), 1000)
+  ## no dst_nodata: still NaN, never calm water
+  expect_identical(run(half, dst_nodata = NULL), a)
+  n <- half; n[is.na(n)] <- -888
+  p <- run(n, src_nodata = c(-999, -888), dst_nodata = c(-999, -888))
+  expect_identical(p[, , 1] == -999, is.na(a[, , 1]))
+  expect_identical(p[, , 2] == -888, is.na(a[, , 1]))
+})
+
+test_that("warp_exec(frame = ) errors are clear", {
+  plan <- warp_plan(ll, g_gt, g_dim, sp, dst_gt, dst_size = dst_dim)
+  run <- function(...) warp_exec(plan, reader(field), ll, g_gt, sp, dst_gt, ...)
+  expect_error(run(frame = "grid"), "should be one of")
+  expect_error(run(frame = "world", nbands = 3L), "two bands")
+  expect_error(run(frame = "world", mask_band = 2L), "mask_band")
+  expect_error(run(frame = "world", output = "nara"), "nara")
+  expect_error(run(frame = "world", resample = "max"), "should be one of")
+  raw_fn <- function(xoff, yoff, xsize, ysize) raw(2 * xsize * ysize)
+  expect_error(warp_exec(plan, raw_fn, ll, g_gt, sp, dst_gt, frame = "world"), "integer or double")
+})

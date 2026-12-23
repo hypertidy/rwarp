@@ -131,5 +131,6 @@ arrows(x[ok], y[ok], x[ok] + 2e6 * uv[, , 1][ok], y[ok] + 2e6 * uv[, , 2][ok],
        length = 0.04)
 }
 \seealso{
+\code{\link[=warp_exec]{warp_exec()}} with \code{frame} for a whole plan read chunk by chunk,
 \code{\link[=warp_plan]{warp_plan()}} for the window to read, \code{\link[=warp_buffer]{warp_buffer()}} for scalars.
 }

@@ -288,9 +288,9 @@ dependencies = [
 
 [[package]]
 name = "rwarp"
-version = "0.5.1"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1baf92396260e2ab049479258f966a2f26bbfb69d46adbd907533930981414d5"
+checksum = "54726c4f28c0b23a293120e83cdd88aafc311d5a299573416791ff92cd83b04c"
 dependencies = [
  "bigcurve",
  "controlledburn",
