@@ -2,7 +2,19 @@
 
 All notable changes to rwarp. Dates are when the change reached `main`.
 
-## 0.5.2 (unreleased)
+## 0.5.2 (2026-12-23)
+
+A fix for vector fields: `turn::warp_pair` on part of a larger
+destination, set with `WarpOptions::with_dst_offset`, pointed vectors the
+wrong way in 0.5.1, with no error. Directions from such warps should be
+computed again. Lengths were right, and so were warps without an offset.
+
+Upgrading from 0.5.1:
+
+- With a destination offset, make the turn with
+  `TurnField::for_gen_img_window` or `TurnField::window` at the same
+  offset; `warp_pair` panics otherwise.
+- Nothing else changes.
 
 ### Added
 
