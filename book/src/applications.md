@@ -49,7 +49,7 @@ remotes::install_github("hypertidy/rwarp", subdir = "rwarp-r")
 ```
 
 It exposes `warp_plan()`, `warp_exec()`, `warp_buffer()`,
-`pixel_transform()` and `crs_describe()`. The plan/execute split and
+`warp_pair()`, `pixel_transform()` and `crs_describe()`. The plan/execute split and
 the user-supplied read function work the same way as in the Rust API.
 
 A [Python package](python-package.md) is planned, with the same API via

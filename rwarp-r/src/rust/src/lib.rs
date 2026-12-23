@@ -3,7 +3,8 @@ use std::ffi::{CStr, CString, c_char};
 use proj_sys as ffi;
 use rwarp::approx::ApproxTransformer;
 use rwarp::plan::{ChunkOptions, ChunkPlanner, ScaleOrigin};
-use rwarp::transform::GenImgProjTransformer;
+use rwarp::transform::{GenImgProjTransformer, Transformer};
+use rwarp::turn::{warp_pair, PairFrame, TurnField};
 use rwarp::warp::{
     BandNodata, DataType, DstNodata, KernelScaling, ModeTies, Nodata, ResampleAlg, Sample,
     SourceBuffer, WarpOptions,
@@ -860,11 +861,15 @@ fn window_transformer(
     }
 }
 
-/// Warp one buffer, band-sequential as `read_fn` returns it, with `rwarp::warp::warp`.
-fn buffer_typed<T: RSample>(
-    src: &Robj, size: [usize; 2], off: [usize; 2], nb: usize,
-    t: &ApproxTransformer<GenImgProjTransformer>, dst_size: [usize; 2], o: &WarpOptions,
-) -> Vec<T> {
+fn two(v: &[i32], what: &str) -> [usize; 2] {
+    if v.len() != 2 || v.iter().any(|&x| x < 0) {
+        throw_r_error(&format!("{} must be two non-negative integers", what));
+    }
+    [v[0] as usize, v[1] as usize]
+}
+
+/// A band-sequential R vector, as `read_fn` returns it, pixel-interleaved.
+fn buffer_data<T: RSample>(src: &Robj, size: [usize; 2], nb: usize) -> Vec<T> {
     let v = T::from_robj(src).unwrap();
     let npix = size[0] * size[1];
     if v.len() != npix * nb {
@@ -872,7 +877,15 @@ fn buffer_typed<T: RSample>(
             "src has {} values for a {}x{} window of {} band(s); expected {}",
             v.len(), size[0], size[1], nb, npix * nb));
     }
-    let data = interleave(&v, npix, nb);
+    interleave(&v, npix, nb)
+}
+
+/// Warp one buffer, band-sequential as `read_fn` returns it, with `rwarp::warp::warp`.
+fn buffer_typed<T: RSample>(
+    src: &Robj, size: [usize; 2], off: [usize; 2], nb: usize,
+    t: &ApproxTransformer<GenImgProjTransformer>, dst_size: [usize; 2], o: &WarpOptions,
+) -> Vec<T> {
+    let data = buffer_data::<T>(src, size, nb);
     let buf = SourceBuffer { data: &data, ncol: size[0], nrow: size[1], nbands: nb, col_off: off[0], row_off: off[1] };
     rwarp::warp::warp(t, &buf, dst_size[0], dst_size[1], o)
 }
@@ -893,12 +906,6 @@ fn warp_buffer_rs(
     mask_band: i32,
     nara: bool,
 ) -> Robj {
-    let two = |v: &[i32], what: &str| -> [usize; 2] {
-        if v.len() != 2 || v.iter().any(|&x| x < 0) {
-            throw_r_error(&format!("{} must be two non-negative integers", what));
-        }
-        [v[0] as usize, v[1] as usize]
-    };
     let size = two(src_size, "src_size");
     let off = two(src_off, "src_off");
     let dsize = two(dst_size, "dst_size");
@@ -946,6 +953,93 @@ fn warp_buffer_rs(
 }
 
 // ---------------------------------------------------------------------------
+// A vector pair: warp_pair()
+// ---------------------------------------------------------------------------
+
+/// The destination window at `off` of a transformer's full grid, as a grid
+/// of its own. `TurnField` covers destination pixels from (0, 0), where the
+/// warp's window starts at `WarpOptions::dst_col_off`, `dst_row_off`.
+struct DstWindow<'a> {
+    t: &'a GenImgProjTransformer,
+    off: [f64; 2],
+}
+
+impl Transformer for DstWindow<'_> {
+    fn transform(&self, dst_to_src: bool, x: &mut [f64], y: &mut [f64]) -> Vec<bool> {
+        let shift = |x: &mut [f64], y: &mut [f64], s: f64| {
+            x.iter_mut().for_each(|v| *v += s * self.off[0]);
+            y.iter_mut().for_each(|v| *v += s * self.off[1]);
+        };
+        if dst_to_src { shift(x, y, 1.0); }
+        let ok = self.t.transform(dst_to_src, x, y);
+        if !dst_to_src { shift(x, y, -1.0); }
+        ok
+    }
+}
+
+/// The turn for a destination window. From the exact transformer, not the
+/// approximate one the warp uses: that one is linear between its samples, so
+/// its slope is not the map's.
+fn turn_field(t: &GenImgProjTransformer, frame: &str, off: [usize; 2], size: [usize; 2]) -> TurnField {
+    let (src_gt, g) = t.geotransforms();
+    let (Some(src_geographic), Some(dst_geographic)) = t.geographic() else {
+        throw_r_error("can't tell whether src_crs and dst_crs are longitude/latitude");
+    };
+    let frame = match frame {
+        "world" => PairFrame::World { src_gt, src_geographic },
+        "index" => PairFrame::Index,
+        _ => throw_r_error(&format!("unsupported frame: {}", frame)),
+    };
+    let off = [off[0] as f64, off[1] as f64];
+    let dst_gt = [
+        g[0] + off[0] * g[1] + off[1] * g[2], g[1], g[2],
+        g[3] + off[0] * g[4] + off[1] * g[5], g[4], g[5],
+    ];
+    TurnField::new(&DstWindow { t, off }, frame, dst_gt, dst_geographic, size)
+}
+
+/// Internal: the warp and turn behind the R function warp_pair().
+/// @noRd
+#[extendr]
+fn warp_pair_rs(
+    src: Robj, src_size: &[i32], src_off: &[i32],
+    src_crs: &str, src_gt: &[f64], src_dim: &[i32],
+    dst_crs: &str, dst_gt: &[f64],
+    dst_off: &[i32], dst_size: &[i32],
+    frame: &str,
+    max_error: f64,
+    resample: &str, scaling: &str, scale: &[f64],
+    src_nodata: &[f64], dst_nodata: &[f64],
+) -> Robj {
+    let size = two(src_size, "src_size");
+    let off = two(src_off, "src_off");
+    let [w, h] = two(dst_size, "dst_size");
+    let doff = two(dst_off, "dst_off");
+    let t = window_transformer(src_crs, src_gt, src_dim, dst_crs, dst_gt, dst_off, dst_size, max_error);
+    let turn = turn_field(t.inner(), frame, doff, [w, h]);
+
+    let mut o = WarpOptions::default();
+    o.alg = resample_alg(resample);
+    o.scaling = kernel_scaling(scaling, scale);
+    o.dst_col_off = doff[0];
+    o.dst_row_off = doff[1];
+    macro_rules! run {
+        ($t:ty) => {{
+            o.src_nodata = src_nodata_opt::<$t>(src_nodata);
+            o.dst_nodata = dst_nodata_opt::<$t>(dst_nodata);
+            let data = buffer_data::<$t>(&src, size, 2);
+            let buf = SourceBuffer { data: &data, ncol: size[0], nrow: size[1], nbands: 2, col_off: off[0], row_off: off[1] };
+            to_r_array(warp_pair(&t, &buf, w, h, &turn, &o), w, h, 2)
+        }};
+    }
+    match src.rtype() {
+        Rtype::Integers => run!(i32),
+        Rtype::Doubles => run!(f64),
+        _ => throw_r_error("src must be an integer or double vector or array"),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // extendr boilerplate
 // ---------------------------------------------------------------------------
 
@@ -957,4 +1051,5 @@ extendr_module! {
     fn warp_resample;
     fn warp_exec_rs;
     fn warp_buffer_rs;
+    fn warp_pair_rs;
 }

@@ -82,7 +82,12 @@ By the changelog's 0.5.1 section:
 
 ## Next, in order
 
-1. **Binding `warp_pair` and the threads in rwarp-r**, neither bound yet.
+1. **The rest of vector fields in rwarp-r**: `warp_pair()` warps one
+   window; a pair through `warp_exec()`, chunk by chunk, isn't there yet.
+   The crate's `warp_pair` gives the wrong turn, silently, when
+   `WarpOptions::dst_col_off` or `dst_row_off` is set, as `TurnField`
+   covers pixels from (0, 0); rwarp-r shifts the transformer itself.
+   The threads aren't bound either.
 2. **Vectors next to a pole**: within a cell or two of one, a lon/lat
    source's components should be resampled as three-dimensional
    Cartesian ones, then turned (`src/turn.rs`; wxylib design m40).

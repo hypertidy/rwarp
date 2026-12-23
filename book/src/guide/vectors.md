@@ -42,6 +42,11 @@ Half a vector can't be turned, so a source pixel missing either component is
 left out of both, and a target pixel is missing in both or neither. For
 floats with no target nodata, missing is NaN.
 
+## From R
+
+The R package's [`warp_pair()`](https://hypertidy.github.io/rwarp/r/reference/warp_pair.html)
+does both steps for a window held in memory.
+
 ## Limits
 
 - **Next to a pole.** The components are resampled before they are turned.

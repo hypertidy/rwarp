@@ -524,6 +524,34 @@ warp_buffer <- function(
   if (!(is.integer(src) || is.double(src) || is.raw(src))) {
     stop("src must be an integer, double or raw vector, matrix or array")
   }
+  b <- band_sequential(src, src_size)
+  src <- b$src; src_size <- b$size; nbands <- b$nbands
+  if (scaling == "fixed" && (is.null(scale) || length(scale) != 2L)) {
+    stop("scaling = \"fixed\" needs scale = c(x, y)")
+  }
+  stopifnot(length(dst_size) == 2L, length(src_off) == 2L, length(dst_off) == 2L)
+
+  nd <- function(x) if (is.null(x)) numeric(0) else as.double(x)
+  .Call(wrap__warp_buffer_rs,
+    src, as.integer(src_size), as.integer(src_off), as.integer(nbands),
+    src_crs, as.double(src_gt),
+    if (is.null(src_dim)) integer(0) else as.integer(src_dim),
+    dst_crs, as.double(dst_gt),
+    as.integer(dst_off), as.integer(dst_size),
+    as.double(max_error),
+    resample, scaling, if (is.null(scale)) numeric(0) else as.double(scale),
+    mode_ties,
+    nd(src_nodata), nd(dst_nodata),
+    band_nodata,
+    if (is.null(mask_band)) 0L else as.integer(mask_band),
+    output == "nara"
+  )
+}
+
+## A source window as warp_buffer() and warp_pair() take it (a row-major,
+## band-sequential vector with its size, or a matrix or array in R
+## orientation), as the vector, its c(ncol, nrow) and its number of bands.
+band_sequential <- function(src, src_size) {
   d <- dim(src)
   if (!is.null(d)) {
     if (!length(d) %in% 2:3) stop("src must be a vector, a matrix or a 3-dimensional array")
@@ -545,25 +573,121 @@ warp_buffer <- function(
            src_size[1L], "x", src_size[2L], " bands")
     }
   }
+  list(src = src, size = src_size, nbands = nbands)
+}
+
+#' Warp a vector field: currents, wind
+#'
+#' Warps the two components of a vector field and turns each arrow into the
+#' destination's frame.  Warped as two scalar bands (by [warp_buffer()],
+#' [warp_exec()] or gdalwarp), an arrow lands in the right place but still
+#' points along the source's axes: on a polar map eastward flow then points
+#' right everywhere, up to 180 degrees wrong.
+#'
+#' `src` is one window of the source with two bands, `u` then `v`, laid out as
+#' for [warp_buffer()]: an array `c(nrow, ncol, 2)`, or a vector `c(u, v)` of
+#' two row-major bands with `src_size`.  From two matrices,
+#' `array(c(u, v), c(dim(u), 2))`.
+#'
+#' Each arrow gets the direction of its image on the destination map, and
+#' keeps its length.  Both components are resampled with the same kernel
+#' weights, before the turn.  Half a vector can't be turned, so a source pixel
+#' missing either component is left out of both, and a destination pixel is
+#' missing in both or neither.
+#'
+#' Within a cell or two of a pole, east and north on a longitude/latitude
+#' source turn quickly from cell to cell, and a kernel there averages
+#' components measured along different axes, so directions there are
+#' unreliable.
+#'
+#' The turn is computed from the exact transformer at every destination pixel,
+#' whatever `max_error` is, and takes most of the time: 2 seconds or so for a
+#' million pixels.
+#'
+#' Integer data is turned as it is, so a scale factor may be applied after,
+#' but not an offset: with one, unpack to double first.
+#'
+#' @param src The source window: integer or double, two bands.  See Details.
+#' @param frame What `u` and `v` are along on the source.  `"world"` (the
+#'   default): the axes of `src_crs`, which are east and north for a
+#'   longitude/latitude source (CF `eastward_*`, `northward_*`) and x and y for
+#'   a projected one (CF `*_x_*`, `*_y_*`).  `"index"`: the grid's own columns
+#'   and rows, `u` toward increasing column and `v` toward increasing row.
+#' @param resample `"near"` (the default), `"bilinear"`, `"cubic"`,
+#'   `"cubicspline"`, `"lanczos"` or `"average"`.  The other methods of
+#'   [warp_plan()] pick each component's value on its own, which mixes
+#'   different vectors.
+#' @param src_nodata Source nodata, one value or one per component, as for
+#'   [warp_exec()].
+#' @param dst_nodata Value written for a missing vector, one value or one per
+#'   component.  `NA` (the default) writes `NA` for integer data and `NaN` for
+#'   double.  With `NULL`, integer data gets 0, which reads as no flow, and
+#'   double still gets `NaN`.
+#' @inheritParams warp_buffer
+#'
+#' @return An array `c(nrow, ncol, 2)` of the same type as `src`, row 1 at the
+#'   top: the components along the destination's x and y, or east and north for
+#'   a longitude/latitude destination.
+#'
+#' @seealso [warp_plan()] for the window to read, [warp_buffer()] for scalars.
+#' @export
+#' @examples
+#' ## eastward flow at 0.2 m/s south of 40S, warped to south polar
+#' ## stereographic, where it goes round the pole
+#' u <- matrix(0.2, 40, 360)
+#' v <- matrix(0, 40, 360)
+#' dst_gt <- c(-5e6, 5e5, 0, 5e6, 0, -5e5)
+#' uv <- warp_pair(array(c(u, v), c(40, 360, 2)),
+#'                 "EPSG:4326", c(-180, 1, 0, -40, 0, -1),
+#'                 "EPSG:3031", dst_gt, dst_size = c(20L, 20L),
+#'                 src_dim = c(360L, 40L), resample = "bilinear")
+#' range(sqrt(uv[, , 1]^2 + uv[, , 2]^2), na.rm = TRUE)
+#'
+#' x <- dst_gt[1] + (col(uv[, , 1]) - 0.5) * dst_gt[2]
+#' y <- dst_gt[4] + (row(uv[, , 1]) - 0.5) * dst_gt[6]
+#' ok <- !is.na(uv[, , 1])
+#' plot(x[ok], y[ok], asp = 1, pch = ".", xlab = "x", ylab = "y")
+#' arrows(x[ok], y[ok], x[ok] + 2e6 * uv[, , 1][ok], y[ok] + 2e6 * uv[, , 2][ok],
+#'        length = 0.04)
+warp_pair <- function(
+    src,
+    src_crs, src_gt,
+    dst_crs, dst_gt, dst_size,
+    frame       = c("world", "index"),
+    src_off     = c(0L, 0L),
+    src_size    = NULL,
+    src_dim     = NULL,
+    dst_off     = c(0L, 0L),
+    resample    = "near",
+    scaling     = c("widen", "point", "fixed"),
+    scale       = NULL,
+    src_nodata  = NA,
+    dst_nodata  = NA,
+    max_error   = 0.125) {
+  frame    <- match.arg(frame)
+  resample <- match.arg(resample, c("near", "bilinear", "cubic", "cubicspline",
+                                    "lanczos", "average"))
+  scaling  <- match.arg(scaling)
+  if (!(is.integer(src) || is.double(src))) {
+    stop("src must be an integer or double vector or array")
+  }
+  b <- band_sequential(src, src_size)
+  if (b$nbands != 2) stop("src must have two bands, u then v; it has ", b$nbands)
   if (scaling == "fixed" && (is.null(scale) || length(scale) != 2L)) {
     stop("scaling = \"fixed\" needs scale = c(x, y)")
   }
-  stopifnot(length(dst_size) == 2L, length(src_off) == 2L, length(dst_off) == 2L)
 
   nd <- function(x) if (is.null(x)) numeric(0) else as.double(x)
-  .Call(wrap__warp_buffer_rs,
-    src, as.integer(src_size), as.integer(src_off), as.integer(nbands),
+  .Call(wrap__warp_pair_rs,
+    b$src, as.integer(b$size), as.integer(src_off),
     src_crs, as.double(src_gt),
     if (is.null(src_dim)) integer(0) else as.integer(src_dim),
     dst_crs, as.double(dst_gt),
     as.integer(dst_off), as.integer(dst_size),
+    frame,
     as.double(max_error),
     resample, scaling, if (is.null(scale)) numeric(0) else as.double(scale),
-    mode_ties,
-    nd(src_nodata), nd(dst_nodata),
-    band_nodata,
-    if (is.null(mask_band)) 0L else as.integer(mask_band),
-    output == "nara"
+    nd(src_nodata), nd(dst_nodata)
   )
 }
 
