@@ -2,6 +2,8 @@
 
 All notable changes to rwarp. Dates are when the change reached `main`.
 
+## 0.5.4 (unreleased)
+
 ## 0.5.3 (2026-12-24)
 
 A faster turn for vector fields, for a stated error: `TurnField::approx`
