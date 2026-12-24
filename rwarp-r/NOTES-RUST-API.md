@@ -4,12 +4,17 @@
 `transform::GenImgProjTransformer`, `transform::transform_grid`,
 `approx::ApproxTransformer`, `plan::ChunkPlanner`, `plan::ChunkOptions`,
 `plan::merge_tile`, `crs::ProjBackend`, `crs::is_geographic_degrees`,
-`warp::warp` (for `warp_exec()` and `warp_buffer()`), `warp::warp_to` and the
+`warp::warp` (for `warp_exec()`), `warp::warp_par` (for `warp_buffer()`),
+`warp::warp_to` and the
 deprecated `warp::warp_resample` (for the deprecated R `warp_resample()`). None of
 these changed in rwarp 0.4 or 0.5. 0.4's changes are in the mesh and weights API
 (controlledburn's types); 0.5's are in the mesh module, the exact footprint and
 new functions on several threads, with `warp()`'s rows reorganised for the
-threads and its values the same bit for bit. The package uses none of them.
+threads and its values the same bit for bit. Of these the package uses only
+`warp_par`. `warp_exec()` has its own threads (`src/rust/src/chunks.rs`), as
+`plan::warp_chunks_par` needs every chunk's source read first: the calling thread
+reads through R while the others warp. An R error in `read_fn` is returned, not
+jumped, past the threads.
 `warp_pair()` and `warp_exec(frame = )` use `turn::warp_pair`, `turn::PairFrame`
 and `turn::TurnField::approx`, which is new in 0.5.3: the turn for `dst_off`, or
 for a chunk's destination window, interpolated to `turn_error` degrees (0 is

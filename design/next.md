@@ -67,7 +67,9 @@ By the changelog's 0.5.1 to 0.5.3 sections:
   to rwarp 0.5.1 on 2026-12-23, which brings #76's fix (#123), then to
   0.5.2 and 0.5.3. Vector fields: `warp_pair()` for one window (#124),
   `warp_exec(frame = )` for a plan (#127), and `turn_error` for both,
-  the interpolated turn: 0.01 degrees by default, 0 for exact.
+  the interpolated turn: 0.01 degrees by default, 0 for exact (#130).
+  `threads` for `warp_exec()` and `warp_buffer()`: R reads on the calling
+  thread while the others warp (`rwarp-r/src/rust/src/chunks.rs`).
 - **#76** fixed (#101): with `split_antimeridian`, a full-width window
   with no jump takes GDAL's fill ratio split again.
 
@@ -91,7 +93,10 @@ By the changelog's 0.5.1 to 0.5.3 sections:
 
 ## Next, in order
 
-1. **In rwarp-r**: the threads (`warp_par` and the rest), not bound yet.
+1. **Vectors on threads**: `warp_pair()` in R has no `threads`, and
+   `warp_exec(frame = )` gives a chunk to one thread, as an interpolated
+   turn depends on the window it is made for. It needs a
+   `turn::warp_pair_par` here, with the turn's blocks on threads too.
 2. **Vectors next to a pole**: within a cell or two of one, a lon/lat
    source's components should be resampled as three-dimensional
    Cartesian ones, then turned (`src/turn.rs`; wxylib design m40).

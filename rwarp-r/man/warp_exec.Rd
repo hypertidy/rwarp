@@ -24,7 +24,8 @@ warp_exec(
   verbose = FALSE,
   nodata = NULL,
   frame = NULL,
-  turn_error = 0.01
+  turn_error = 0.01,
+  threads = 1L
 )
 }
 \arguments{
@@ -99,6 +100,9 @@ the bands as scalars.}
 \item{turn_error}{With \code{frame}: about how far each arrow's direction may be
 from exact, in degrees, as for \code{\link[=warp_pair]{warp_pair()}}.  Default \code{0.01}; \code{0} is
 exact, and slower.}
+
+\item{threads}{How many threads warp, \code{1} by default; \code{0} is every one
+available.  The result is the same whatever it is.}
 }
 \value{
 See \code{output}.  The matrix/array is in standard R orientation
@@ -113,6 +117,14 @@ output.  The loop runs in Rust and calls \code{read_fn} once per chunk.
 The data type follows what \code{read_fn} returns: an integer vector warps as
 32-bit integers, a double vector as 64-bit floats, a raw vector as bytes.
 The output is the same type.
+
+With \code{threads} above 1, chunks are warped while the next ones are read, and
+a large chunk is warped by several threads at once.  \code{read_fn} is still
+called for one chunk at a time, in the plan's order, as R runs on one
+thread, and up to \code{threads} source windows are held in memory.  Each thread
+sets up its own coordinate transformation, so a small warp gains nothing.
+With \code{frame}, a chunk's vectors are warped by one thread unless
+\code{turn_error = 0}, so threads help a plan of many chunks.
 }
 \examples{
 ## a smooth global field held in memory, warped to south polar
