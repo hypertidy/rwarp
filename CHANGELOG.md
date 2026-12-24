@@ -2,7 +2,12 @@
 
 All notable changes to rwarp. Dates are when the change reached `main`.
 
-## 0.5.4 (unreleased)
+## 0.5.4 (2026-12-24)
+
+Vector fields on several threads: `turn::warp_pair_par` and
+`TurnField::approx_par`.
+
+Upgrading from 0.5.3: nothing changes unless you call the new functions.
 
 ### Added
 

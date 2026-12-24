@@ -1,6 +1,6 @@
 # State and what's next (2026-12-24)
 
-Where rwarp stands with 0.5.3 published, and what to pick up. The
+Where rwarp stands as 0.5.4 is prepared, and what to pick up. The
 long-term framing is in #52 and on the roadmap board
 (<https://github.com/orgs/hypertidy/projects/1>). The open decisions,
 with options and figures, are in [decisions.md](decisions.md).
@@ -10,6 +10,7 @@ This file is a snapshot, so replace it rather than append to it.
 
 | crate | version | date | what |
 |---|---|---|---|
+| rwarp | 0.5.4 | prepared 2026-12-24, not yet published | `warp_pair_par` and `TurnField::approx_par`, vectors on threads |
 | rwarp | 0.5.3 | 2026-12-24 | `TurnField::approx`, the turn interpolated to a given error |
 | rwarp | 0.5.2 | 2026-12-23 | `warp_pair` at a destination offset fixed; `TurnField::window` |
 | rwarp | 0.5.1 | 2026-12-23 | vector fields, view plans, polygon meshes, second order, adaptive footprints (see the changelog) |
@@ -27,12 +28,11 @@ This file is a snapshot, so replace it rather than append to it.
 (on `67eb7c4`, #99's merge) on 2026-11-18; `v0.5.1` (on
 `bffe266`, #122's merge) and `v0.5.2` (on `696f2c1`,
 #126's merge) on 2026-12-23; `v0.5.3` (on `9935015`, #129's merge)
-on 2026-12-24. Main is now 0.5.4 (unreleased); a breaking change
-before the next release makes it 0.6.0.
+on 2026-12-24. `v0.5.4` goes on the commit 0.5.4 is published from.
 
 ## Since 0.5.0
 
-By the changelog's 0.5.1 to 0.5.3 sections:
+By the changelog's 0.5.1 to 0.5.4 sections:
 
 - **Curvilinear stage 5 (#38, closed 2026-11-18)**, 5a and 5b in
   `curvilinear-frontend.md`: `Footprint::Adaptive` and
@@ -61,14 +61,15 @@ By the changelog's 0.5.1 to 0.5.3 sections:
   needs.
 - **Vector fields**: `rwarp::turn` (#119), `TurnField` and `warp_pair`,
   with pixels on the longitude seam and nodata per band fixed (#120),
-  `TurnField::window` for a destination offset (#125, in 0.5.2), and
-  `TurnField::approx` (#128, in 0.5.3).
+  `TurnField::window` for a destination offset (#125, in 0.5.2),
+  `TurnField::approx` (#128, in 0.5.3), and both steps on threads (#132,
+  in 0.5.4).
 - **rwarp-r**: `plan_windows()`, and `antimeridian.md` (#121). It moved
   to rwarp 0.5.1 on 2026-12-23, which brings #76's fix (#123), then to
   0.5.2 and 0.5.3. Vector fields: `warp_pair()` for one window (#124),
   `warp_exec(frame = )` for a plan (#127), and `turn_error` for both,
   the interpolated turn: 0.01 degrees by default, 0 for exact (#130).
-  `threads` for `warp_exec()` and `warp_buffer()`: R reads on the calling
+  `threads` for `warp_exec()` and `warp_buffer()` (#131): R reads on the calling
   thread while the others warp (`rwarp-r/src/rust/src/chunks.rs`).
 - **#76** fixed (#101): with `split_antimeridian`, a full-width window
   with no jump takes GDAL's fill ratio split again.
