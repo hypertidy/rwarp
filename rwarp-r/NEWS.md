@@ -4,10 +4,12 @@
   then `v`, resampled together, with each arrow turned into the
   destination's frame and its speed kept. Warped as two scalar bands, as
   gdalwarp does, arrows keep pointing along the source's axes, up to 180
-  degrees wrong on a polar map.
+  degrees wrong on a polar map. Directions are to about 0.01 degrees;
+  `turn_error = 0` makes them exact, and slower.
 
 * `warp_exec()` does the same for a whole plan, chunk by chunk, with
-  `frame = "world"` (or `"index"`) and a `read_fn` that returns `u` then `v`.
+  `frame = "world"` (or `"index"`) and a `read_fn` that returns `u` then `v`,
+  to the same `turn_error`.
 
 * `plan_windows()` lists a plan's source windows in the order `warp_exec()`
   reads them, for fetching them all at once before the warp: `read_fn` is
@@ -21,7 +23,7 @@
   destination covers all of it, with no antimeridian to split at (#76).
   Such a warp was planned as one chunk; it now splits as gdalwarp does.
 
-* Built on rwarp (the crate) 0.5.2, with controlledburn 0.3 and bigcurve
+* Built on rwarp (the crate) 0.5.3, with controlledburn 0.3 and bigcurve
   0.3. Apart from the plans above, the R functions give the same results:
   the crate's other changes in 0.4 and 0.5 are in its mesh and weights API,
   the exact footprint, view plans, and new functions on
