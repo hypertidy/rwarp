@@ -11,6 +11,10 @@
   `frame = "world"` (or `"index"`) and a `read_fn` that returns `u` then `v`,
   to the same `turn_error`.
 
+* `warp_exec()` and `warp_buffer()` take `threads`: 1 by default, 0 for every
+  one available, with the same result whatever it is. `warp_exec()` warps
+  chunks while `read_fn`, still called one chunk at a time, reads the next.
+
 * `plan_windows()` lists a plan's source windows in the order `warp_exec()`
   reads them, for fetching them all at once before the warp: `read_fn` is
   called per chunk, in turn, so over HTTP a reader that prefetches makes its
@@ -26,8 +30,7 @@
 * Built on rwarp (the crate) 0.5.3, with controlledburn 0.3 and bigcurve
   0.3. Apart from the plans above, the R functions give the same results:
   the crate's other changes in 0.4 and 0.5 are in its mesh and weights API,
-  the exact footprint, view plans, and new functions on
-  several threads, which the package doesn't bind yet.
+  the exact footprint, and view plans.
 
 * rwarp has a hex logo, drawn from rwarp's own output: MUR sea surface
   temperature warped to Antarctic polar stereographic in a regular grid of

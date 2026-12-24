@@ -1,6 +1,9 @@
 use extendr_api::prelude::*;
 use std::ffi::{CStr, CString, c_char};
 use proj_sys as ffi;
+mod chunks;
+
+use chunks::{ChunkWork, Job};
 use rwarp::approx::ApproxTransformer;
 use rwarp::plan::{ChunkOptions, ChunkPlanner, ScaleOrigin};
 use rwarp::transform::GenImgProjTransformer;
@@ -39,29 +42,39 @@ fn na_string() -> Robj {
     r!(extendr_api::NA_STRING)
 }
 
-fn transformer(src_crs: &str, src_gt: &[f64], dst_crs: &str, dst_gt: &[f64]) -> GenImgProjTransformer {
+fn try_transformer(src_crs: &str, src_gt: &[f64], dst_crs: &str, dst_gt: &[f64]) -> std::result::Result<GenImgProjTransformer, String> {
     let src_gt6: [f64; 6] = src_gt[..6].try_into().expect("src_gt must have 6 elements");
     let dst_gt6: [f64; 6] = dst_gt[..6].try_into().expect("dst_gt must have 6 elements");
     GenImgProjTransformer::new(src_crs, src_gt6, dst_crs, dst_gt6)
-        .unwrap_or_else(|e| throw_r_error(&e))
+}
+
+fn transformer(src_crs: &str, src_gt: &[f64], dst_crs: &str, dst_gt: &[f64]) -> GenImgProjTransformer {
+    try_transformer(src_crs, src_gt, dst_crs, dst_gt).unwrap_or_else(|e| throw_r_error(&e))
 }
 
 /// The transformer as gdalwarp builds it: with the source size (so source
 /// longitudes wrap at GDAL's CENTER_LONG) and the target extent of the full
 /// destination grid (gdalwarp's -te).
-fn transformer_gdal(
+fn try_transformer_gdal(
     src_crs: &str, src_gt: &[f64], src_size: [usize; 2],
     dst_crs: &str, dst_gt: &[f64], dst_full: [usize; 2],
-) -> GenImgProjTransformer {
+) -> std::result::Result<GenImgProjTransformer, String> {
     let g = dst_gt;
     let (w, h) = (dst_full[0] as f64, dst_full[1] as f64);
     let xs = [g[0], g[0] + w * g[1], g[0] + h * g[2], g[0] + w * g[1] + h * g[2]];
     let ys = [g[3], g[3] + w * g[4], g[3] + h * g[5], g[3] + w * g[4] + h * g[5]];
     let fmin = |v: &[f64; 4]| v.iter().cloned().fold(f64::INFINITY, f64::min);
     let fmax = |v: &[f64; 4]| v.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    transformer(src_crs, src_gt, dst_crs, dst_gt)
+    Ok(try_transformer(src_crs, src_gt, dst_crs, dst_gt)?
         .with_source_size(src_size)
-        .with_target_extent([fmin(&xs), fmin(&ys), fmax(&xs), fmax(&ys)])
+        .with_target_extent([fmin(&xs), fmin(&ys), fmax(&xs), fmax(&ys)]))
+}
+
+fn transformer_gdal(
+    src_crs: &str, src_gt: &[f64], src_size: [usize; 2],
+    dst_crs: &str, dst_gt: &[f64], dst_full: [usize; 2],
+) -> GenImgProjTransformer {
+    try_transformer_gdal(src_crs, src_gt, src_size, dst_crs, dst_gt, dst_full).unwrap_or_else(|e| throw_r_error(&e))
 }
 
 fn inv_gt_apply(g: &[f64], x: f64, y: f64) -> [f64; 2] {
@@ -630,97 +643,128 @@ struct ExecArgs<'a> {
     chunks: &'a [i32],   // 8 per chunk: dst xoff yoff xsize ysize, src xoff yoff xsize ysize
     scales: &'a [f64],   // 2 per chunk
     read_fn: &'a Function,
-    t: &'a ApproxTransformer<GenImgProjTransformer>,
     dst_off: [usize; 2],
     dst_size: [usize; 2],
     nb: usize,
-    /// For a vector pair, its frame: turn each chunk's vectors.
-    frame: Option<&'a str>,
-    /// The turn's error bound in degrees, 0 for exact.
-    turn_error: f64,
+    threads: usize,
     verbose: bool,
 }
 
-fn read_chunk<T: RSample>(a: &ExecArgs, k: usize) -> Vec<T> {
+/// Read chunk `k`. An R error (or interrupt) comes back as an `Err`: this is
+/// called while threads run, and R must not jump past them.
+fn read_chunk<T: RSample>(a: &ExecArgs, k: usize) -> std::result::Result<Vec<T>, String> {
     let c = &a.chunks[k * 8..k * 8 + 8];
     let got = a.read_fn
         .call(pairlist!(c[4], c[5], c[6], c[7]))
-        .unwrap_or_else(|e| throw_r_error(&format!("read_fn failed: {}", e)));
-    let v = T::from_robj(&got).unwrap_or_else(|| {
-        throw_r_error("read_fn must return the same type (integer, double or raw) for every chunk")
-    });
+        .map_err(|e| format!("read_fn failed: {}", e))?;
+    let v = T::from_robj(&got)
+        .ok_or("read_fn must return the same type (integer, double or raw) for every chunk")?;
     let n = c[6] as usize * c[7] as usize * a.nb;
     if v.len() != n {
-        throw_r_error(&format!(
+        return Err(format!(
             "read_fn returned {} values for a {}x{} window of {} band(s); expected {}",
             v.len(), c[6], c[7], a.nb, n
         ));
     }
-    v
+    Ok(v)
 }
 
 /// Band-sequential (as R reads bands) to pixel-interleaved (as rwarp warps).
-fn interleave<T: Copy>(v: &[T], npix: usize, nb: usize) -> Vec<T> {
-    if nb == 1 { return v.to_vec(); }
+fn interleave<T: Copy>(v: Vec<T>, npix: usize, nb: usize) -> Vec<T> {
+    if nb == 1 { return v; }
     let mut out = Vec::with_capacity(v.len());
     for p in 0..npix { for b in 0..nb { out.push(v[b * npix + p]); } }
     out
 }
 
-fn exec_typed<T: RSample>(a: &ExecArgs, first: Vec<T>, base: &WarpOptions) -> Vec<T> {
+/// How each chunk's vectors are turned, for a vector pair.
+#[derive(Clone, Copy)]
+struct Turning<'a> {
+    frame: &'a str,
+    /// The turn's error bound in degrees, 0 for exact.
+    error: f64,
+}
+
+fn exec_typed<T: RSample + Send + Sync>(
+    a: &ExecArgs, first: Vec<T>, base: &WarpOptions, turning: Option<Turning>,
+    t: &WindowTransformer,
+    build: &(impl Fn() -> std::result::Result<WindowTransformer, String> + Sync),
+) -> Vec<T> {
     let nb = a.nb;
     let [w, h] = a.dst_size;
     // The fill, from a warp that sees no source (as rwarp::plan::warp_chunks).
     let empty: SourceBuffer<'_, T> = SourceBuffer { data: &[], ncol: 0, nrow: 0, nbands: nb, col_off: 0, row_off: 0 };
     let mut base = base.clone();
-    if a.frame.is_some() && base.dst_nodata == DstNodata::None && T::from_f64(f64::NAN).is_nan() {
+    if turning.is_some() && base.dst_nodata == DstNodata::None && T::from_f64(f64::NAN).is_nan() {
         // as warp_pair does: a missing vector is NaN, not no flow
         base.dst_nodata = DstNodata::Value(f64::NAN);
     }
     let mut o = base.clone();
     o.alg = ResampleAlg::NearestNeighbour;
     o.scaling = KernelScaling::Point;
-    let fill: Vec<T> = rwarp::warp::warp_to(a.t, &empty, 1, 1, &o);
+    let fill: Vec<T> = rwarp::warp::warp_to(t, &empty, 1, 1, &o);
     let mut out: Vec<T> = Vec::with_capacity(w * h * nb);
     for _ in 0..w * h { out.extend_from_slice(&fill); }
 
-    let nchunk = a.chunks.len() / 8;
-    let mut first = Some(first);
-    let mut turn: Option<TurnField> = None;
-    for k in 0..nchunk {
-        let c = &a.chunks[k * 8..k * 8 + 8];
-        let (sw, sh) = (c[6] as usize, c[7] as usize);
-        if sw == 0 || sh == 0 { continue; }
-        let raw = match first.take() { Some(v) => v, None => read_chunk::<T>(a, k) };
-        let data = interleave(&raw, sw * sh, nb);
-        let buf = SourceBuffer { data: &data, ncol: sw, nrow: sh, nbands: nb, col_off: c[4] as usize, row_off: c[5] as usize };
+    let live: Vec<usize> = (0..a.chunks.len() / 8)
+        .filter(|&k| a.chunks[k * 8 + 6] > 0 && a.chunks[k * 8 + 7] > 0)
+        .collect();
+    // An interpolated turn depends on the window it is made for, so such a
+    // chunk is one job, and the values don't depend on the threads.
+    let per_chunk = match turning {
+        Some(v) if v.error > 0.0 => 1,
+        _ if a.threads == 1 => 1,
+        _ => (a.threads * 4).div_ceil(live.len().max(1)),
+    };
+    let warp_job = |t: &WindowTransformer, job: &Job<T>, turn: &mut Option<TurnField>| {
+        let c = &*job.chunk;
+        let buf = SourceBuffer {
+            data: c.data(nb), ncol: c.src_size[0], nrow: c.src_size[1], nbands: nb,
+            col_off: c.src_off[0], row_off: c.src_off[1],
+        };
         let mut co = base.clone();
-        co.scaling = KernelScaling::Fixed { x: a.scales[k * 2], y: a.scales[k * 2 + 1] };
-        co.dst_col_off = c[0] as usize;
-        co.dst_row_off = c[1] as usize;
-        let (cw, ch) = (c[2] as usize, c[3] as usize);
-        if a.verbose {
-            rprintln!("chunk {}/{}: src [{},{}] {}x{} -> dst [{},{}] {}x{}, scale {:.3} {:.3}",
-                k + 1, nchunk, c[4], c[5], sw, sh, c[0], c[1], cw, ch, a.scales[k * 2], a.scales[k * 2 + 1]);
-        }
-        let tile: Vec<T> = match a.frame {
-            None => rwarp::warp::warp(a.t, &buf, cw, ch, &co),
-            Some(frame) => {
+        co.scaling = c.scale;
+        co.dst_col_off = c.dst_off[0];
+        co.dst_row_off = c.dst_off[1] + job.rows.start;
+        let (at, size) = ([co.dst_col_off, co.dst_row_off], [c.dst_size[0], job.rows.len()]);
+        match turning {
+            None => Ok(rwarp::warp::warp(t, &buf, size[0], size[1], &co)),
+            Some(v) => {
                 // the two chunks of an antimeridian gap share a turn
-                let (at, size) = ([co.dst_col_off, co.dst_row_off], [cw, ch]);
                 let turn = match turn.take() {
                     Some(f) if f.offset() == at && f.size() == size => turn.insert(f),
-                    _ => turn.insert(turn_field(a.t.inner(), frame, at, size, a.turn_error)),
+                    _ => turn.insert(turn_field(t.inner(), v.frame, at, size, v.error)?),
                 };
-                warp_pair(a.t, &buf, cw, ch, turn, &co)
+                Ok(warp_pair(t, &buf, size[0], size[1], turn, &co))
             }
-        };
-        let (dx, dy) = (c[0] as usize - a.dst_off[0], c[1] as usize - a.dst_off[1]);
+        }
+    };
+    let origin = a.dst_off;
+    let place = |out: &mut Vec<T>, job: &Job<T>, tile: &[T]| {
+        let c = &*job.chunk;
+        let at = [c.dst_off[0] - origin[0], c.dst_off[1] + job.rows.start - origin[1]];
         // only the pixels the chunk wrote: the two chunks of an antimeridian
         // gap share a target window (rwarp::plan::merge_tile)
-        rwarp::plan::merge_tile(&mut out, &tile, &fill, w, [dx, dy], cw, nb);
+        rwarp::plan::merge_tile(out, tile, &fill, w, at, c.dst_size[0], nb);
+    };
+    let mut first = Some(first);
+    let nchunk = a.chunks.len() / 8;
+    let read = |i: usize| -> std::result::Result<ChunkWork<T>, String> {
+        let k = live[i];
+        let raw = match first.take() { Some(v) => v, None => read_chunk::<T>(a, k)? };
+        let c: Vec<usize> = a.chunks[k * 8..k * 8 + 8].iter().map(|&x| x as usize).collect();
+        let (sx, sy) = (a.scales[k * 2], a.scales[k * 2 + 1]);
+        if a.verbose {
+            // through R's cat(), whose errors are caught, as in read_chunk()
+            let _ = call!("cat", format!("chunk {}/{}: src [{},{}] {}x{} -> dst [{},{}] {}x{}, scale {:.3} {:.3}\n",
+                k + 1, nchunk, c[4], c[5], c[6], c[7], c[0], c[1], c[2], c[3], sx, sy));
+        }
+        Ok(ChunkWork::new(raw, [c[0], c[1]], [c[2], c[3]], [c[4], c[5]], [c[6], c[7]], KernelScaling::Fixed { x: sx, y: sy }))
+    };
+    match chunks::run(live.len(), per_chunk, a.threads, out, read, t, build, warp_job, place) {
+        Ok(v) => v,
+        Err(e) => throw_r_error(&e),
     }
-    out
 }
 
 /// Pixel-interleaved, row-major to an R matrix (one band) or array
@@ -782,6 +826,7 @@ fn warp_exec_rs(
     nara: bool,
     frame: &str,
     turn_error: f64,
+    threads: i32,
     verbose: bool,
 ) -> Robj {
     if chunks.len() % 8 != 0 || scales.len() != chunks.len() / 4 {
@@ -789,14 +834,16 @@ fn warp_exec_rs(
     }
     if nbands < 1 { throw_r_error("nbands must be at least 1"); }
     let nb = nbands as usize;
-    let t = window_transformer(src_crs, src_gt, src_dim, dst_crs, dst_gt, dst_off, dst_size, max_error);
+    let build = || try_window_transformer(src_crs, src_gt, src_dim, dst_crs, dst_gt, dst_off, dst_size, max_error);
+    let t = build().unwrap_or_else(|e| throw_r_error(&e));
+    let turning = (!frame.is_empty()).then_some(Turning { frame, error: turn_error });
     let a = ExecArgs {
-        chunks, scales, read_fn: &read_fn, t: &t,
+        chunks, scales, read_fn: &read_fn,
         dst_off: [dst_off[0] as usize, dst_off[1] as usize],
         dst_size: [dst_size[0] as usize, dst_size[1] as usize],
-        nb, frame: (!frame.is_empty()).then_some(frame), turn_error, verbose,
+        nb, threads: thread_count(threads), verbose,
     };
-    if a.frame.is_some() && nb != 2 { throw_r_error("a vector field has two bands, u then v"); }
+    if turning.is_some() && nb != 2 { throw_r_error("a vector field has two bands, u then v"); }
     let mut base = WarpOptions::default();
     base.alg = resample_alg(resample);
     base.mode_ties = mode_ties(mode_ties_);
@@ -838,7 +885,7 @@ fn warp_exec_rs(
                 }
                 None => Vec::new(),
             };
-            exec_typed::<$t>(&a, first, &base)
+            exec_typed::<$t>(&a, first, &base, turning, &t, &build)
         }};
     }
     match probe.rtype() {
@@ -853,7 +900,7 @@ fn warp_exec_rs(
             to_r_array(v, w, h, nb)
         }
         Rtype::Raw => {
-            if a.frame.is_some() { throw_r_error("a vector field needs integer or double data from read_fn"); }
+            if turning.is_some() { throw_r_error("a vector field needs integer or double data from read_fn"); }
             let v = run!(u8);
             if nara {
                 to_nara(&v, w, h, nb, &nodata_of::<u8>(dst_nodata, true))
@@ -872,17 +919,27 @@ fn warp_exec_rs(
 /// The transformer for a destination window `dst_off`, `dst_size` of the
 /// grid `dst_gt`: gdalwarp's (source longitudes wrapped at CENTER_LONG)
 /// when the full source size is known, plain otherwise.
-fn window_transformer(
+fn try_window_transformer(
     src_crs: &str, src_gt: &[f64], src_dim: &[i32],
     dst_crs: &str, dst_gt: &[f64], dst_off: &[i32], dst_size: &[i32],
     max_error: f64,
-) -> ApproxTransformer<GenImgProjTransformer> {
-    if src_dim.len() == 2 {
+) -> std::result::Result<WindowTransformer, String> {
+    let t = if src_dim.len() == 2 {
         let full = [(dst_off[0] + dst_size[0]) as usize, (dst_off[1] + dst_size[1]) as usize];
-        ApproxTransformer::new(transformer_gdal(
-            src_crs, src_gt, [src_dim[0] as usize, src_dim[1] as usize], dst_crs, dst_gt, full), max_error)
+        try_transformer_gdal(src_crs, src_gt, [src_dim[0] as usize, src_dim[1] as usize], dst_crs, dst_gt, full)?
     } else {
-        ApproxTransformer::new(transformer(src_crs, src_gt, dst_crs, dst_gt), max_error)
+        try_transformer(src_crs, src_gt, dst_crs, dst_gt)?
+    };
+    Ok(ApproxTransformer::new(t, max_error))
+}
+
+type WindowTransformer = ApproxTransformer<GenImgProjTransformer>;
+
+/// R's `threads`: 0 is every one available.
+fn thread_count(threads: i32) -> usize {
+    match threads {
+        n if n > 0 => n as usize,
+        _ => std::thread::available_parallelism().map_or(1, |n| n.get()),
     }
 }
 
@@ -902,17 +959,19 @@ fn buffer_data<T: RSample>(src: &Robj, size: [usize; 2], nb: usize) -> Vec<T> {
             "src has {} values for a {}x{} window of {} band(s); expected {}",
             v.len(), size[0], size[1], nb, npix * nb));
     }
-    interleave(&v, npix, nb)
+    interleave(v, npix, nb)
 }
 
-/// Warp one buffer, band-sequential as `read_fn` returns it, with `rwarp::warp::warp`.
-fn buffer_typed<T: RSample>(
+/// Warp one buffer, band-sequential as `read_fn` returns it, with
+/// `rwarp::warp::warp_par`, the first transformer's errors R's.
+fn buffer_typed<T: RSample + Send + Sync>(
     src: &Robj, size: [usize; 2], off: [usize; 2], nb: usize,
-    t: &ApproxTransformer<GenImgProjTransformer>, dst_size: [usize; 2], o: &WarpOptions,
+    build: &(impl Fn() -> std::result::Result<WindowTransformer, String> + Sync),
+    dst_size: [usize; 2], o: &WarpOptions, threads: usize,
 ) -> Vec<T> {
     let data = buffer_data::<T>(src, size, nb);
     let buf = SourceBuffer { data: &data, ncol: size[0], nrow: size[1], nbands: nb, col_off: off[0], row_off: off[1] };
-    rwarp::warp::warp(t, &buf, dst_size[0], dst_size[1], o)
+    rwarp::warp::warp_par(build, &buf, dst_size[0], dst_size[1], o, threads).unwrap_or_else(|e| throw_r_error(&e))
 }
 
 /// Internal: the warp behind the R function warp_buffer().
@@ -930,6 +989,7 @@ fn warp_buffer_rs(
     band_nodata_: &str,
     mask_band: i32,
     nara: bool,
+    threads: i32,
 ) -> Robj {
     let size = two(src_size, "src_size");
     let off = two(src_off, "src_off");
@@ -937,7 +997,8 @@ fn warp_buffer_rs(
     let doff = two(dst_off, "dst_off");
     if nbands < 1 { throw_r_error("nbands must be at least 1"); }
     let nb = nbands as usize;
-    let t = window_transformer(src_crs, src_gt, src_dim, dst_crs, dst_gt, dst_off, dst_size, max_error);
+    let threads = thread_count(threads);
+    let build = || try_window_transformer(src_crs, src_gt, src_dim, dst_crs, dst_gt, dst_off, dst_size, max_error);
 
     let mut o = WarpOptions::default();
     o.alg = resample_alg(resample);
@@ -955,7 +1016,7 @@ fn warp_buffer_rs(
         ($t:ty) => {{
             o.src_nodata = src_nodata_opt::<$t>(src_nodata);
             o.dst_nodata = dst_nodata_opt::<$t>(dst_nodata);
-            buffer_typed::<$t>(&src, size, off, nb, &t, dsize, &o)
+            buffer_typed::<$t>(&src, size, off, nb, &build, dsize, &o, threads)
         }};
     }
     match src.rtype() {
@@ -985,17 +1046,17 @@ fn warp_buffer_rs(
 /// approximate one the warp uses: that one is linear between its samples, so
 /// its slope is not the map's. The turn itself is interpolated, to about
 /// `max_error` degrees; 0 is exact at every pixel.
-fn turn_field(t: &GenImgProjTransformer, frame: &str, off: [usize; 2], size: [usize; 2], max_error: f64) -> TurnField {
+fn turn_field(t: &GenImgProjTransformer, frame: &str, off: [usize; 2], size: [usize; 2], max_error: f64) -> std::result::Result<TurnField, String> {
     let (src_gt, dst_gt) = t.geotransforms();
     let (Some(src_geographic), Some(dst_geographic)) = t.geographic() else {
-        throw_r_error("can't tell whether src_crs and dst_crs are longitude/latitude");
+        return Err("can't tell whether src_crs and dst_crs are longitude/latitude".into());
     };
     let frame = match frame {
         "world" => PairFrame::World { src_gt, src_geographic },
         "index" => PairFrame::Index,
-        _ => throw_r_error(&format!("unsupported frame: {}", frame)),
+        _ => return Err(format!("unsupported frame: {}", frame)),
     };
-    TurnField::approx(t, frame, dst_gt, dst_geographic, off, size, max_error)
+    Ok(TurnField::approx(t, frame, dst_gt, dst_geographic, off, size, max_error))
 }
 
 /// Internal: the warp and turn behind the R function warp_pair().
@@ -1016,8 +1077,9 @@ fn warp_pair_rs(
     let off = two(src_off, "src_off");
     let [w, h] = two(dst_size, "dst_size");
     let doff = two(dst_off, "dst_off");
-    let t = window_transformer(src_crs, src_gt, src_dim, dst_crs, dst_gt, dst_off, dst_size, max_error);
-    let turn = turn_field(t.inner(), frame, doff, [w, h], turn_error);
+    let t = try_window_transformer(src_crs, src_gt, src_dim, dst_crs, dst_gt, dst_off, dst_size, max_error)
+        .unwrap_or_else(|e| throw_r_error(&e));
+    let turn = turn_field(t.inner(), frame, doff, [w, h], turn_error).unwrap_or_else(|e| throw_r_error(&e));
 
     let mut o = WarpOptions::default();
     o.alg = resample_alg(resample);

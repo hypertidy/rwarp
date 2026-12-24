@@ -24,7 +24,8 @@ warp_buffer(
   mask_band = NULL,
   mode_ties = c("first", "min", "max"),
   max_error = 0.125,
-  output = c("array", "nara")
+  output = c("array", "nara"),
+  threads = 1L
 )
 }
 \arguments{
@@ -87,6 +88,10 @@ an array \code{c(nrow, ncol, nbands)} for more.  \code{"nara"}: a \code{nativeRa
 for raw data of 1 (grey), 3 (RGB) or 4 (RGBA) bands, ready for
 \code{plot()}, \code{grid::grid.raster()} or \code{png::writePNG()}.  Without an alpha
 band, pixels whose bands all equal \code{dst_nodata} are transparent.}
+
+\item{threads}{How many threads warp, \code{1} by default; \code{0} is every one
+available.  The result is the same whatever it is.  Each sets up its own
+coordinate transformation, so a small warp gains nothing.}
 }
 \value{
 As \code{\link[=warp_exec]{warp_exec()}}: a matrix \code{c(nrow, ncol)} for one band, an array

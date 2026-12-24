@@ -265,6 +265,14 @@ warp_plan <- function(
 #' 32-bit integers, a double vector as 64-bit floats, a raw vector as bytes.
 #' The output is the same type.
 #'
+#' With `threads` above 1, chunks are warped while the next ones are read, and
+#' a large chunk is warped by several threads at once.  `read_fn` is still
+#' called for one chunk at a time, in the plan's order, as R runs on one
+#' thread, and up to `threads` source windows are held in memory.  Each thread
+#' sets up its own coordinate transformation, so a small warp gains nothing.
+#' With `frame`, a chunk's vectors are warped by one thread unless
+#' `turn_error = 0`, so threads help a plan of many chunks.
+#'
 #' @param plan Chunk plan as returned by [warp_plan()].  A chunk without
 #'   `scale_x`/`scale_y` (a plan made by hand) uses a kernel scale of 1.
 #' @param read_fn A function `f(xoff, yoff, xsize, ysize)` returning the
@@ -319,6 +327,8 @@ warp_plan <- function(
 #' @param turn_error With `frame`: about how far each arrow's direction may be
 #'   from exact, in degrees, as for [warp_pair()].  Default `0.01`; `0` is
 #'   exact, and slower.
+#' @param threads How many threads warp, `1` by default; `0` is every one
+#'   available.  The result is the same whatever it is.
 #'
 #' @return See `output`.  The matrix/array is in standard R orientation
 #'   (row 1 at the top).
@@ -393,7 +403,8 @@ warp_exec <- function(
     verbose     = FALSE,
     nodata      = NULL,
     frame       = NULL,
-    turn_error  = 0.01) {
+    turn_error  = 0.01,
+    threads     = 1L) {
   if (!is.null(nodata)) {
     .Deprecated(msg = "warp_exec(nodata = ) is deprecated; use src_nodata and dst_nodata")
     src_nodata <- dst_nodata <- nodata
@@ -446,6 +457,7 @@ warp_exec <- function(
     output == "nara",
     if (is.null(frame)) "" else frame,
     as.double(turn_error),
+    thread_count(threads),
     isTRUE(verbose)
   )
 }
@@ -489,6 +501,9 @@ warp_exec <- function(
 #'   grid can widen differently.  For a chunk of a plan that is its
 #'   `scale_x`, `scale_y`; `scaling = "fixed", scale = c(ch$scale_x,
 #'   ch$scale_y)` uses them as given.
+#' @param threads How many threads warp, `1` by default; `0` is every one
+#'   available.  The result is the same whatever it is.  Each sets up its own
+#'   coordinate transformation, so a small warp gains nothing.
 #' @inheritParams warp_exec
 #'
 #' @return As [warp_exec()]: a matrix `c(nrow, ncol)` for one band, an array
@@ -536,7 +551,8 @@ warp_buffer <- function(
     mask_band   = NULL,
     mode_ties   = c("first", "min", "max"),
     max_error   = 0.125,
-    output      = c("array", "nara")) {
+    output      = c("array", "nara"),
+    threads     = 1L) {
   resample <- match.arg(resample, c("near", "bilinear", "cubic", "cubicspline",
                                     "lanczos", "average", "mode", "min", "max",
                                     "med", "rms"))
@@ -567,7 +583,8 @@ warp_buffer <- function(
     nd(src_nodata), nd(dst_nodata),
     band_nodata,
     if (is.null(mask_band)) 0L else as.integer(mask_band),
-    output == "nara"
+    output == "nara",
+    thread_count(threads)
   )
 }
 
@@ -602,6 +619,14 @@ band_sequential <- function(src, src_size) {
 ## The kernels that average whole vectors; the others pick each component's
 ## value on its own.
 pair_kernels <- c("near", "bilinear", "cubic", "cubicspline", "lanczos", "average")
+
+thread_count <- function(threads) {
+  if (!is.numeric(threads) || length(threads) != 1L || !is.finite(threads) ||
+      threads < 0 || threads != round(threads)) {
+    stop("threads must be one whole number, 1 or more, or 0 for all available")
+  }
+  as.integer(threads)
+}
 
 check_turn_error <- function(x) {
   if (!is.numeric(x) || length(x) != 1L || !is.finite(x) || x < 0) {
