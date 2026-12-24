@@ -50,8 +50,9 @@
 //! Design: wxylib design m39 (the turn, checked against Copernicus Marine
 //! products) and m40 (why it lives here, value kinds, 3D currents).
 
+use crate::mesh::in_parallel_with;
 use crate::transform::{GenImgProjTransformer, Transformer};
-use crate::warp::{warp, BandNodata, DstNodata, Nodata, Sample, SourceBuffer, WarpOptions};
+use crate::warp::{warp, warp_par, BandNodata, DstNodata, Nodata, Sample, SourceBuffer, WarpOptions};
 
 /// WGS84, for metres per degree on a lon/lat side. Another ellipsoid
 /// changes the east/north ratio by less than 1e-3; conformal targets do not
@@ -179,16 +180,90 @@ impl TurnField {
             ncol,
             max_error: max_error.to_radians(),
         };
-        // neighbouring blocks share their edge pixels
-        let starts = |n: usize| (0..n.saturating_sub(1).max(1)).step_by(BLOCK);
-        if ncol > 0 && nrow > 0 {
-            for r in starts(nrow) {
-                for c in starts(ncol) {
-                    b.fill([c, r], [(c + BLOCK).min(ncol - 1), (r + BLOCK).min(nrow - 1)]);
-                }
-            }
+        for (from, to) in blocks(size) {
+            b.fill(from, to);
         }
         Self { m: b.m, off, size }
+    }
+
+    /// [`Self::approx`] on up to `threads` threads (0 for all available),
+    /// with the same values, bit for bit; a `max_error` of 0 is the exact
+    /// [`Self::window`].
+    ///
+    /// `transformer()` builds a transformer on each thread, as for
+    /// [`warp_to_par`](crate::warp::warp_to_par): one over libproj isn't
+    /// `Sync`. The threads take the exact turn's rows, or the interpolated
+    /// one's blocks, in turn. It is worth it for an exact turn, or over a
+    /// pole; elsewhere an interpolated turn takes about as long as building
+    /// the threads' transformers.
+    ///
+    /// Errors with a `transformer()` error, or if a thread panicked.
+    #[allow(clippy::too_many_arguments)]
+    pub fn approx_par<X: Transformer>(
+        transformer: impl Fn() -> Result<X, String> + Sync,
+        frame: PairFrame,
+        dst_gt: [f64; 6],
+        dst_geographic: bool,
+        off: [usize; 2],
+        size: [usize; 2],
+        max_error: f64,
+        threads: usize,
+    ) -> Result<Self, String> {
+        let threads = thread_count(threads);
+        let [ncol, nrow] = size;
+        if threads == 1 || ncol == 0 || nrow == 0 {
+            return Ok(Self::approx(&transformer()?, frame, dst_gt, dst_geographic, off, size, max_error));
+        }
+        if max_error.is_nan() || max_error <= 0.0 {
+            let per = nrow.div_ceil(threads * 4);
+            let n = nrow.div_ceil(per);
+            let order: Vec<usize> = (0..n).collect();
+            let bands = in_parallel_with(n, &order, threads, &transformer, |t: &mut X, i| {
+                let r0 = i * per;
+                let size = [ncol, per.min(nrow - r0)];
+                Self::window(t, frame, dst_gt, dst_geographic, [off[0], off[1] + r0], size).m
+            })?;
+            return Ok(Self { m: bands.concat(), off, size });
+        }
+        let bs: Vec<_> = blocks(size).collect();
+        let order: Vec<usize> = (0..bs.len()).collect();
+        let filled = in_parallel_with(bs.len(), &order, threads, &transformer, |t: &mut X, i| {
+            let ([c0, r0], [c1, r1]) = bs[i];
+            let (w, h) = (c1 - c0 + 1, r1 - r0 + 1);
+            let (x0, y0) = (off[0] + c0, off[1] + r0);
+            let mut b = Blocks {
+                exact: |col: usize, row: usize| {
+                    cell(t, frame, &dst_gt, dst_geographic, (x0 + col) as f64 + 0.5, (y0 + row) as f64 + 0.5)
+                },
+                m: vec![[f64::NAN; 4]; w * h],
+                done: vec![false; w * h],
+                ncol: w,
+                max_error: max_error.to_radians(),
+            };
+            b.fill([0, 0], [w - 1, h - 1]);
+            (b.m, b.done)
+        })?;
+        // Put together in the order `approx` fills them. On an edge two
+        // blocks share, a pixel either has exact is exact, and any other is
+        // the later block's.
+        let mut m = vec![[f64::NAN; 4]; ncol * nrow];
+        let mut done = vec![false; ncol * nrow];
+        for (&([c0, r0], [c1, r1]), (bm, bdone)) in bs.iter().zip(filled) {
+            let w = c1 - c0 + 1;
+            for r in r0..=r1 {
+                let (at, from) = (r * ncol + c0, (r - r0) * w);
+                // the first row and column may be an earlier block's
+                let shared = if r == r0 { w } else { 1 };
+                for k in 0..shared {
+                    if !done[at + k] {
+                        (m[at + k], done[at + k]) = (bm[from + k], bdone[from + k]);
+                    }
+                }
+                m[at + shared..at + w].copy_from_slice(&bm[from + shared..from + w]);
+                done[at + shared..at + w].copy_from_slice(&bdone[from + shared..from + w]);
+            }
+        }
+        Ok(Self { m, off, size })
     }
 
     /// The turn for world-axis components through a
@@ -268,14 +343,28 @@ impl TurnField {
     /// [`Self::apply_interleaved`] with a nodata value for each component.
     fn apply_pairs<T: Sample>(&self, uv: &mut [T], nodata: [Option<f64>; 2]) {
         assert!(uv.len() == 2 * self.m.len(), "pairs must match the turn's size");
-        for (p, m) in uv.chunks_exact_mut(2).zip(&self.m) {
-            (p[0], p[1]) = turn_one(m, p[0], p[1], nodata);
-        }
+        turn_all(&self.m, uv, nodata);
     }
 }
 
 /// The largest block [`TurnField::approx`] interpolates across, in pixels.
 const BLOCK: usize = 64;
+
+/// The blocks of a turn, each by two opposite corner pixels, both included,
+/// row by row. Neighbours share their edge pixels.
+fn blocks([ncol, nrow]: [usize; 2]) -> impl Iterator<Item = ([usize; 2], [usize; 2])> {
+    let starts = |n: usize| (0..if n == 0 { 0 } else { (n - 1).max(1) }).step_by(BLOCK);
+    starts(nrow).flat_map(move |r| {
+        starts(ncol).map(move |c| ([c, r], [(c + BLOCK).min(ncol - 1), (r + BLOCK).min(nrow - 1)]))
+    })
+}
+
+fn thread_count(threads: usize) -> usize {
+    match threads {
+        0 => std::thread::available_parallelism().map_or(1, |n| n.get()),
+        n => n,
+    }
+}
 
 /// The state of [`TurnField::approx`]: matrices so far, and which of them
 /// are exact.
@@ -390,8 +479,57 @@ pub fn warp_pair<T: Sample>(
     turn: &TurnField,
     opts: &WarpOptions,
 ) -> Vec<T> {
-    assert_eq!(src.nbands, 2, "warp_pair takes two bands, u then v");
-    assert_eq!(turn.size, [dst_ncol, dst_nrow], "the turn must match the destination size");
+    let (o, fill) = pair_options::<T>(src.nbands, [dst_ncol, dst_nrow], turn, opts);
+    let mut out = warp(t, src, dst_ncol, dst_nrow, &o);
+    turn.apply_pairs(&mut out, fill);
+    out
+}
+
+/// [`warp_pair`] on up to `threads` threads (0 for all available), with the
+/// same values, bit for bit. `transformer()` builds a transformer on each
+/// thread, as for [`warp_par`]; for `turn` on threads, see
+/// [`TurnField::approx_par`].
+///
+/// Errors with a `transformer()` error, or if a thread panicked.
+///
+/// # Panics
+///
+/// As [`warp_pair`].
+pub fn warp_pair_par<T: Sample + Sync + Send, X: Transformer>(
+    transformer: impl Fn() -> Result<X, String> + Sync,
+    src: &SourceBuffer<'_, T>,
+    dst_ncol: usize,
+    dst_nrow: usize,
+    turn: &TurnField,
+    opts: &WarpOptions,
+    threads: usize,
+) -> Result<Vec<T>, String> {
+    let (o, fill) = pair_options::<T>(src.nbands, [dst_ncol, dst_nrow], turn, opts);
+    let threads = thread_count(threads);
+    let mut out = warp_par(transformer, src, dst_ncol, dst_nrow, &o, threads)?;
+    if threads == 1 || out.is_empty() {
+        turn.apply_pairs(&mut out, fill);
+        return Ok(out);
+    }
+    let per = turn.m.len().div_ceil(threads);
+    std::thread::scope(|s| {
+        for (uv, m) in out.chunks_mut(2 * per).zip(turn.m.chunks(per)) {
+            s.spawn(move || turn_all(m, uv, fill));
+        }
+    });
+    Ok(out)
+}
+
+/// The options [`warp_pair`] warps both components with, and the value a
+/// missing one is written as (None for NaN, or an integer type's zero).
+fn pair_options<T: Sample>(
+    nbands: usize,
+    size: [usize; 2],
+    turn: &TurnField,
+    opts: &WarpOptions,
+) -> (WarpOptions, [Option<f64>; 2]) {
+    assert_eq!(nbands, 2, "warp_pair takes two bands, u then v");
+    assert_eq!(turn.size, size, "the turn must match the destination size");
     assert_eq!(
         turn.off,
         [opts.dst_col_off, opts.dst_row_off],
@@ -413,9 +551,14 @@ pub fn warp_pair<T: Sample>(
         o.dst_nodata = DstNodata::Value(f64::NAN);
         fill = [Some(f64::NAN); 2];
     }
-    let mut out = warp(t, src, dst_ncol, dst_nrow, &o);
-    turn.apply_pairs(&mut out, fill.map(|f| f.filter(|v| !v.is_nan())));
-    out
+    (o, fill.map(|f| f.filter(|v| !v.is_nan())))
+}
+
+/// Pixel-interleaved pairs, each through its own matrix.
+fn turn_all<T: Sample>(m: &[[f64; 4]], uv: &mut [T], nodata: [Option<f64>; 2]) {
+    for (p, m) in uv.chunks_exact_mut(2).zip(m) {
+        (p[0], p[1]) = turn_one(m, p[0], p[1], nodata);
+    }
 }
 
 /// One pair through matrix `m`, with the missing rule of

@@ -4,6 +4,14 @@ All notable changes to rwarp. Dates are when the change reached `main`.
 
 ## 0.5.4 (unreleased)
 
+### Added
+
+- `turn::warp_pair_par` and `TurnField::approx_par`: a vector warp and its
+  turn on several threads, with the same values bit for bit. For a
+  1000x1000 target over the south polar cap on 8 threads, the exact turn
+  takes 0.35 s rather than 2.25, the turn to 0.01 degrees 0.09 rather
+  than 0.26, and the bilinear warp 0.07 rather than 0.19.
+
 ## 0.5.3 (2026-12-24)
 
 A faster turn for vector fields, for a stated error: `TurnField::approx`
