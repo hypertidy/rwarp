@@ -360,6 +360,7 @@ mod poly;
 mod rect;
 mod reproject;
 mod set;
+pub(crate) use set::in_parallel_with;
 mod set_source;
 mod source;
 mod target;

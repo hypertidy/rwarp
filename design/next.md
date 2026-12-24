@@ -93,10 +93,9 @@ By the changelog's 0.5.1 to 0.5.3 sections:
 
 ## Next, in order
 
-1. **Vectors on threads**: `warp_pair()` in R has no `threads`, and
-   `warp_exec(frame = )` gives a chunk to one thread, as an interpolated
-   turn depends on the window it is made for. It needs a
-   `turn::warp_pair_par` here, with the turn's blocks on threads too.
+1. **Vectors on threads in rwarp-r**: `threads` for `warp_pair()`, and a
+   chunk's vectors on several threads in `warp_exec(frame = )`, with
+   `TurnField::approx_par` and `warp_pair_par` once 0.5.4 is published.
 2. **Vectors next to a pole**: within a cell or two of one, a lon/lat
    source's components should be resampled as three-dimensional
    Cartesian ones, then turned (`src/turn.rs`; wxylib design m40).

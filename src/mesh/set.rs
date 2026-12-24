@@ -1665,7 +1665,7 @@ fn in_parallel<T: Send>(
 /// takes an item, so where building is slow the costliest items go to the
 /// threads that are ready. Err with an `init` error once the other
 /// threads have finished, or if a thread panicked.
-pub(super) fn in_parallel_with<S, T: Send>(
+pub(crate) fn in_parallel_with<S, T: Send>(
     n: usize,
     order: &[usize],
     threads: usize,

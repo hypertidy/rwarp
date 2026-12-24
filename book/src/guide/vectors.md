@@ -37,6 +37,10 @@ it instead, to about 0.01 degrees here:
 | EPSG:3031, 1000 km away from the pole | 2.3 s | 0.02 s |
 | World Mercator (EPSG:3857) | 0.8 s | 0.01 s |
 
+`TurnField::approx_par` and `warp_pair_par` do the two steps on several
+threads, with the same values. Each thread builds a transformer, so this
+pays for an exact turn, near a pole, or on a large target.
+
 ## Which way the components point
 
 `PairFrame` says what `u` and `v` mean on the source:

@@ -6,7 +6,7 @@
 use rwarp::crs::crs_pair;
 use rwarp::geoloc_transform::{GenImgGeolocTransformer, GeolocArrays, GeolocConvention, GeolocOptions, PixelGeo};
 use rwarp::transform::{GenImgProjTransformer, Transformer};
-use rwarp::turn::{warp_pair, PairFrame, TurnField};
+use rwarp::turn::{warp_pair, warp_pair_par, PairFrame, TurnField};
 use rwarp::warp::{DstNodata, KernelScaling, Nodata, ResampleAlg, SourceBuffer, WarpOptions};
 
 /// Signed difference of two angles in degrees, in [-180, 180).
@@ -462,4 +462,80 @@ fn approximate_turn_transforms_few_points() {
     TurnField::approx(&c, frame, dst_gt, false, [0, 0], [256, 256], 0.01);
     let approx = c.1.get();
     assert!(approx * 5 < exact, "{approx} points against {exact}");
+}
+
+/// The turn on threads is the serial one bit for bit, exact or
+/// interpolated: over a pole (split blocks, whose shared edges are exact in
+/// one block and not in the next), with pixels off the projection, at an
+/// offset, and a pixel wide.
+#[test]
+fn turn_on_threads_is_the_same() {
+    let polar = [-4e6, 2.5e4, 0.0, 4e6, 0.0, -2.5e4];
+    let disc = [-1.5e7, 1e5, 0.0, 1.5e7, 0.0, -1e5];
+    let laea = "+proj=laea +lat_0=-17 +lon_0=0";
+    let bits = |t: &TurnField| -> Vec<[u64; 4]> {
+        let [ncol, nrow] = t.size();
+        (0..ncol * nrow).map(|i| t.matrix(i % ncol, i / ncol).map(f64::to_bits)).collect()
+    };
+    let frame = PairFrame::World { src_gt: LL_GT, src_geographic: true };
+    for (name, dst_crs, dst_gt, off, size) in [
+        ("pole", "EPSG:3031", polar, [0, 0], [320, 320]),
+        ("disc", laea, disc, [0, 0], [300, 300]),
+        ("offset", "EPSG:3031", polar, [101, 33], [70, 129]),
+        ("row", "EPSG:3031", polar, [3, 90], [200, 1]),
+        ("column", "EPSG:3031", polar, [90, 3], [1, 200]),
+        ("empty", "EPSG:3031", polar, [0, 0], [0, 5]),
+    ] {
+        let build = || GenImgProjTransformer::new("EPSG:4326", LL_GT, dst_crs, dst_gt);
+        for bound in [0.0, 0.01, 0.1] {
+            let one = TurnField::for_gen_img_approx(&build().unwrap(), off, size, bound).unwrap();
+            for threads in [1, 2, 5, 0] {
+                let turn = TurnField::approx_par(build, frame, dst_gt, false, off, size, bound, threads).unwrap();
+                assert_eq!((turn.offset(), turn.size()), (off, size));
+                assert!(bits(&turn) == bits(&one), "{name}: bound {bound}, {threads} threads");
+            }
+        }
+    }
+    let fail = || Err::<GenImgProjTransformer, _>("no transformer".to_string());
+    for bound in [0.0, 0.01] {
+        let e = TurnField::approx_par(fail, frame, polar, false, [0, 0], [100, 100], bound, 3);
+        assert_eq!(e.unwrap_err(), "no transformer");
+    }
+}
+
+/// So is the warp: the kernel's scale is the whole window's, and nodata per
+/// component is kept.
+#[test]
+fn warp_pair_on_threads_is_the_same() {
+    let dst_gt = [-4e6, 5e4, 0.0, 4e6, 0.0, -5e4];
+    let gt = [-180.0, 1.0, 0.0, 90.0, 0.0, -1.0];
+    let mut uv: Vec<f32> = (0..360 * 180 * 2).map(|i| ((i * 7919) % 1000) as f32 / 10.0 - 50.0).collect();
+    for i in (0..uv.len()).step_by(97) {
+        uv[i] = if i % 2 == 0 { -999.0 } else { -888.0 };
+    }
+    let ints: Vec<i16> = uv.iter().map(|&x| x as i16).collect();
+    let build = || GenImgProjTransformer::new("EPSG:4326", gt, "EPSG:3031", dst_gt).map(|t| t.with_source_size([360, 180]));
+    let t = build().unwrap();
+    let (off, size) = ([20, 31], [101, 87]);
+    let turn = TurnField::for_gen_img_approx(&t, off, size, 0.01).unwrap();
+    for alg in [ResampleAlg::NearestNeighbour, ResampleAlg::Cubic, ResampleAlg::Average] {
+        for nd in [true, false] {
+            let mut o = WarpOptions::new(alg).with_dst_offset(off[0], off[1]);
+            if nd {
+                o.src_nodata = Nodata::PerBand(vec![-999.0, -888.0]);
+                o.dst_nodata = DstNodata::PerBand(vec![-999.0, -888.0]);
+            }
+            let src = SourceBuffer { data: &uv[..], ncol: 360, nrow: 180, nbands: 2, col_off: 0, row_off: 0 };
+            let isrc = SourceBuffer { data: &ints[..], ncol: 360, nrow: 180, nbands: 2, col_off: 0, row_off: 0 };
+            let bits = |v: Vec<f32>| v.into_iter().map(f32::to_bits).collect::<Vec<_>>();
+            let one = bits(warp_pair(&t, &src, size[0], size[1], &turn, &o));
+            let ione = warp_pair(&t, &isrc, size[0], size[1], &turn, &o);
+            for threads in [1, 3, 0] {
+                let par = warp_pair_par(build, &src, size[0], size[1], &turn, &o, threads).unwrap();
+                assert!(bits(par) == one, "{alg:?}, nodata {nd}, {threads} threads");
+                let ipar = warp_pair_par(build, &isrc, size[0], size[1], &turn, &o, threads).unwrap();
+                assert!(ipar == ione, "i16, {alg:?}, nodata {nd}, {threads} threads");
+            }
+        }
+    }
 }
