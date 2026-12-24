@@ -2,7 +2,17 @@
 
 All notable changes to rwarp. Dates are when the change reached `main`.
 
-## 0.5.3 (unreleased)
+## 0.5.3 (2026-12-24)
+
+A faster turn for vector fields, for a stated error: `TurnField::approx`
+interpolates the turn between exact pixels.
+
+Upgrading from 0.5.2:
+
+- Nothing changes unless you call the new constructors.
+- The error is checked at sample points, not every pixel, so it is a
+  close guide rather than a strict bound. Keep the exact turn for noisy
+  geolocation arrays.
 
 ### Added
 
