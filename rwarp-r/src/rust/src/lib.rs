@@ -636,6 +636,8 @@ struct ExecArgs<'a> {
     nb: usize,
     /// For a vector pair, its frame: turn each chunk's vectors.
     frame: Option<&'a str>,
+    /// The turn's error bound in degrees, 0 for exact.
+    turn_error: f64,
     verbose: bool,
 }
 
@@ -708,7 +710,7 @@ fn exec_typed<T: RSample>(a: &ExecArgs, first: Vec<T>, base: &WarpOptions) -> Ve
                 let (at, size) = ([co.dst_col_off, co.dst_row_off], [cw, ch]);
                 let turn = match turn.take() {
                     Some(f) if f.offset() == at && f.size() == size => turn.insert(f),
-                    _ => turn.insert(turn_field(a.t.inner(), frame, at, size)),
+                    _ => turn.insert(turn_field(a.t.inner(), frame, at, size, a.turn_error)),
                 };
                 warp_pair(a.t, &buf, cw, ch, turn, &co)
             }
@@ -779,6 +781,7 @@ fn warp_exec_rs(
     mask_band: i32,
     nara: bool,
     frame: &str,
+    turn_error: f64,
     verbose: bool,
 ) -> Robj {
     if chunks.len() % 8 != 0 || scales.len() != chunks.len() / 4 {
@@ -791,7 +794,7 @@ fn warp_exec_rs(
         chunks, scales, read_fn: &read_fn, t: &t,
         dst_off: [dst_off[0] as usize, dst_off[1] as usize],
         dst_size: [dst_size[0] as usize, dst_size[1] as usize],
-        nb, frame: (!frame.is_empty()).then_some(frame), verbose,
+        nb, frame: (!frame.is_empty()).then_some(frame), turn_error, verbose,
     };
     if a.frame.is_some() && nb != 2 { throw_r_error("a vector field has two bands, u then v"); }
     let mut base = WarpOptions::default();
@@ -980,8 +983,9 @@ fn warp_buffer_rs(
 
 /// The turn for a destination window. From the exact transformer, not the
 /// approximate one the warp uses: that one is linear between its samples, so
-/// its slope is not the map's.
-fn turn_field(t: &GenImgProjTransformer, frame: &str, off: [usize; 2], size: [usize; 2]) -> TurnField {
+/// its slope is not the map's. The turn itself is interpolated, to about
+/// `max_error` degrees; 0 is exact at every pixel.
+fn turn_field(t: &GenImgProjTransformer, frame: &str, off: [usize; 2], size: [usize; 2], max_error: f64) -> TurnField {
     let (src_gt, dst_gt) = t.geotransforms();
     let (Some(src_geographic), Some(dst_geographic)) = t.geographic() else {
         throw_r_error("can't tell whether src_crs and dst_crs are longitude/latitude");
@@ -991,7 +995,7 @@ fn turn_field(t: &GenImgProjTransformer, frame: &str, off: [usize; 2], size: [us
         "index" => PairFrame::Index,
         _ => throw_r_error(&format!("unsupported frame: {}", frame)),
     };
-    TurnField::window(t, frame, dst_gt, dst_geographic, off, size)
+    TurnField::approx(t, frame, dst_gt, dst_geographic, off, size, max_error)
 }
 
 /// Internal: the warp and turn behind the R function warp_pair().
@@ -1004,6 +1008,7 @@ fn warp_pair_rs(
     dst_off: &[i32], dst_size: &[i32],
     frame: &str,
     max_error: f64,
+    turn_error: f64,
     resample: &str, scaling: &str, scale: &[f64],
     src_nodata: &[f64], dst_nodata: &[f64],
 ) -> Robj {
@@ -1012,7 +1017,7 @@ fn warp_pair_rs(
     let [w, h] = two(dst_size, "dst_size");
     let doff = two(dst_off, "dst_off");
     let t = window_transformer(src_crs, src_gt, src_dim, dst_crs, dst_gt, dst_off, dst_size, max_error);
-    let turn = turn_field(t.inner(), frame, doff, [w, h]);
+    let turn = turn_field(t.inner(), frame, doff, [w, h], turn_error);
 
     let mut o = WarpOptions::default();
     o.alg = resample_alg(resample);

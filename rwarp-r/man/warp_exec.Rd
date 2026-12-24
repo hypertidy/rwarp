@@ -23,7 +23,8 @@ warp_exec(
   output = c("array", "nara"),
   verbose = FALSE,
   nodata = NULL,
-  frame = NULL
+  frame = NULL,
+  turn_error = 0.01
 )
 }
 \arguments{
@@ -94,6 +95,10 @@ then \code{v}, are along on the source, \code{"world"} or \code{"index"} as for
 used (a vector missing either component is missing in both), and
 \code{resample} must be one \code{warp_pair()} takes.  \code{NULL} (the default) warps
 the bands as scalars.}
+
+\item{turn_error}{With \code{frame}: about how far each arrow's direction may be
+from exact, in degrees, as for \code{\link[=warp_pair]{warp_pair()}}.  Default \code{0.01}; \code{0} is
+exact, and slower.}
 }
 \value{
 See \code{output}.  The matrix/array is in standard R orientation

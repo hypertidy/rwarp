@@ -21,7 +21,8 @@ warp_pair(
   scale = NULL,
   src_nodata = NA,
   dst_nodata = NA,
-  max_error = 0.125
+  max_error = 0.125,
+  turn_error = 0.01
 )
 }
 \arguments{
@@ -74,6 +75,9 @@ double still gets \code{NaN}.}
 
 \item{max_error}{Approx-transformer pixel error bound.  Default \code{0.125}
 (gdalwarp's \code{-et}).}
+
+\item{turn_error}{About how far each arrow's direction may be from exact,
+in degrees.  Default \code{0.01}; \code{0} is exact, and slower.  See Details.}
 }
 \value{
 An array \code{c(nrow, ncol, 2)} of the same type as \code{src}, row 1 at the
@@ -104,9 +108,12 @@ source turn quickly from cell to cell, and a kernel there averages
 components measured along different axes, so directions there are
 unreliable.
 
-The turn is computed from the exact transformer at every destination pixel,
-whatever \code{max_error} is, and takes most of the time: 2 seconds or so for a
-million pixels.
+The turn is worked out from the exact transformer, whatever \code{max_error} is,
+and by default interpolated between pixels to within about \code{turn_error}
+degrees.  That is checked at sample points, not at every pixel, so with a
+loose bound (0.1) a few pixels beside a pole can be up to twice as far out.
+\code{turn_error = 0} computes it at every pixel, which takes most of the warp's
+time: 2 seconds or so for a million pixels.
 
 Integer data is turned as it is, so a scale factor may be applied after,
 but not an offset: with one, unpack to double first.

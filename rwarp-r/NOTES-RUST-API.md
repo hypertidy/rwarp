@@ -1,6 +1,6 @@
 # Notes on rwarp Rust API compatibility
 
-`src/rust/src/lib.rs` builds against rwarp 0.5.2. It uses
+`src/rust/src/lib.rs` builds against rwarp 0.5.3. It uses
 `transform::GenImgProjTransformer`, `transform::transform_grid`,
 `approx::ApproxTransformer`, `plan::ChunkPlanner`, `plan::ChunkOptions`,
 `plan::merge_tile`, `crs::ProjBackend`, `crs::is_geographic_degrees`,
@@ -11,8 +11,9 @@ these changed in rwarp 0.4 or 0.5. 0.4's changes are in the mesh and weights API
 new functions on several threads, with `warp()`'s rows reorganised for the
 threads and its values the same bit for bit. The package uses none of them.
 `warp_pair()` and `warp_exec(frame = )` use `turn::warp_pair`, `turn::PairFrame`
-and `turn::TurnField::window`, which is new in 0.5.2: the turn for `dst_off`, or
-for a chunk's destination window.
+and `turn::TurnField::approx`, which is new in 0.5.3: the turn for `dst_off`, or
+for a chunk's destination window, interpolated to `turn_error` degrees (0 is
+exact).
 0.5.1 changes plans with `split_antimeridian` and a fill ratio, for a source
 the target covers whole with no jump in it (#76); its other changes are new
 modules and functions. The package's earlier tests pass unchanged on 0.5.1.

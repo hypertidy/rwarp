@@ -316,6 +316,9 @@ warp_plan <- function(
 #'   used (a vector missing either component is missing in both), and
 #'   `resample` must be one `warp_pair()` takes.  `NULL` (the default) warps
 #'   the bands as scalars.
+#' @param turn_error With `frame`: about how far each arrow's direction may be
+#'   from exact, in degrees, as for [warp_pair()].  Default `0.01`; `0` is
+#'   exact, and slower.
 #'
 #' @return See `output`.  The matrix/array is in standard R orientation
 #'   (row 1 at the top).
@@ -389,7 +392,8 @@ warp_exec <- function(
     output      = c("array", "nara"),
     verbose     = FALSE,
     nodata      = NULL,
-    frame       = NULL) {
+    frame       = NULL,
+    turn_error  = 0.01) {
   if (!is.null(nodata)) {
     .Deprecated(msg = "warp_exec(nodata = ) is deprecated; use src_nodata and dst_nodata")
     src_nodata <- dst_nodata <- nodata
@@ -410,6 +414,7 @@ warp_exec <- function(
     if (!is.null(mask_band)) stop("mask_band can't be used with frame: the two bands are u and v")
     if (output == "nara") stop("output = \"nara\" can't be used with frame")
   }
+  check_turn_error(turn_error)
   if (is.null(dst_size)) stop("dst_size is needed (the plan has no dst_size attribute)")
   dst_off <- attr(plan, "dst_off")
   if (is.null(dst_off)) dst_off <- c(0L, 0L)
@@ -440,6 +445,7 @@ warp_exec <- function(
     if (is.null(mask_band)) 0L else as.integer(mask_band),
     output == "nara",
     if (is.null(frame)) "" else frame,
+    as.double(turn_error),
     isTRUE(verbose)
   )
 }
@@ -597,6 +603,12 @@ band_sequential <- function(src, src_size) {
 ## value on its own.
 pair_kernels <- c("near", "bilinear", "cubic", "cubicspline", "lanczos", "average")
 
+check_turn_error <- function(x) {
+  if (!is.numeric(x) || length(x) != 1L || !is.finite(x) || x < 0) {
+    stop("turn_error must be one number of degrees, 0 (exact) or more")
+  }
+}
+
 #' Warp a vector field: currents, wind
 #'
 #' Warps the two components of a vector field and turns each arrow into the
@@ -621,9 +633,12 @@ pair_kernels <- c("near", "bilinear", "cubic", "cubicspline", "lanczos", "averag
 #' components measured along different axes, so directions there are
 #' unreliable.
 #'
-#' The turn is computed from the exact transformer at every destination pixel,
-#' whatever `max_error` is, and takes most of the time: 2 seconds or so for a
-#' million pixels.
+#' The turn is worked out from the exact transformer, whatever `max_error` is,
+#' and by default interpolated between pixels to within about `turn_error`
+#' degrees.  That is checked at sample points, not at every pixel, so with a
+#' loose bound (0.1) a few pixels beside a pole can be up to twice as far out.
+#' `turn_error = 0` computes it at every pixel, which takes most of the warp's
+#' time: 2 seconds or so for a million pixels.
 #'
 #' Integer data is turned as it is, so a scale factor may be applied after,
 #' but not an offset: with one, unpack to double first.
@@ -644,6 +659,8 @@ pair_kernels <- c("near", "bilinear", "cubic", "cubicspline", "lanczos", "averag
 #'   component.  `NA` (the default) writes `NA` for integer data and `NaN` for
 #'   double.  With `NULL`, integer data gets 0, which reads as no flow, and
 #'   double still gets `NaN`.
+#' @param turn_error About how far each arrow's direction may be from exact,
+#'   in degrees.  Default `0.01`; `0` is exact, and slower.  See Details.
 #' @inheritParams warp_buffer
 #'
 #' @return An array `c(nrow, ncol, 2)` of the same type as `src`, row 1 at the
@@ -685,13 +702,15 @@ warp_pair <- function(
     scale       = NULL,
     src_nodata  = NA,
     dst_nodata  = NA,
-    max_error   = 0.125) {
+    max_error   = 0.125,
+    turn_error  = 0.01) {
   frame    <- match.arg(frame)
   resample <- match.arg(resample, pair_kernels)
   scaling  <- match.arg(scaling)
   if (!(is.integer(src) || is.double(src))) {
     stop("src must be an integer or double vector or array")
   }
+  check_turn_error(turn_error)
   b <- band_sequential(src, src_size)
   if (b$nbands != 2) stop("src must have two bands, u then v; it has ", b$nbands)
   if (scaling == "fixed" && (is.null(scale) || length(scale) != 2L)) {
@@ -706,7 +725,7 @@ warp_pair <- function(
     dst_crs, as.double(dst_gt),
     as.integer(dst_off), as.integer(dst_size),
     frame,
-    as.double(max_error),
+    as.double(max_error), as.double(turn_error),
     resample, scaling, if (is.null(scale)) numeric(0) else as.double(scale),
     nd(src_nodata), nd(dst_nodata)
   )
