@@ -1,6 +1,6 @@
 # Notes on rwarp Rust API compatibility
 
-`src/rust/src/lib.rs` builds against rwarp 0.5.3. It uses
+`src/rust/src/lib.rs` builds against rwarp 0.5.4. It uses
 `transform::GenImgProjTransformer`, `transform::transform_grid`,
 `approx::ApproxTransformer`, `plan::ChunkPlanner`, `plan::ChunkOptions`,
 `plan::merge_tile`, `crs::ProjBackend`, `crs::is_geographic_degrees`,
@@ -15,10 +15,13 @@ threads and its values the same bit for bit. Of these the package uses only
 `plan::warp_chunks_par` needs every chunk's source read first: the calling thread
 reads through R while the others warp. An R error in `read_fn` is returned, not
 jumped, past the threads.
-`warp_pair()` and `warp_exec(frame = )` use `turn::warp_pair`, `turn::PairFrame`
-and `turn::TurnField::approx`, which is new in 0.5.3: the turn for `dst_off`, or
-for a chunk's destination window, interpolated to `turn_error` degrees (0 is
-exact).
+`warp_pair()` uses `turn::warp_pair_par` and `turn::TurnField::approx_par`, new in
+0.5.4: the turn for `dst_off`, interpolated to `turn_error` degrees (0 is exact).
+`warp_exec(frame = )` uses `turn::warp_pair` and `turn::TurnField::approx` in its
+own threads. An interpolated turn depends on the window it is made for, so each
+chunk is turned in strips of 64 rows from its first, on one thread too, and the
+values don't depend on `threads`. They can differ from `warp_pair()`'s for the
+same window, within `turn_error`.
 0.5.1 changes plans with `split_antimeridian` and a fill ratio, for a source
 the target covers whole with no jump in it (#76); its other changes are new
 modules and functions. The package's earlier tests pass unchanged on 0.5.1.

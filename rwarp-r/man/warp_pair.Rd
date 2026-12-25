@@ -22,7 +22,8 @@ warp_pair(
   src_nodata = NA,
   dst_nodata = NA,
   max_error = 0.125,
-  turn_error = 0.01
+  turn_error = 0.01,
+  threads = 1L
 )
 }
 \arguments{
@@ -78,6 +79,10 @@ double still gets \code{NaN}.}
 
 \item{turn_error}{About how far each arrow's direction may be from exact,
 in degrees.  Default \code{0.01}; \code{0} is exact, and slower.  See Details.}
+
+\item{threads}{How many threads warp, \code{1} by default; \code{0} is every one
+available.  The result is the same whatever it is.  Each sets up its own
+coordinate transformation, so a small warp gains nothing.}
 }
 \value{
 An array \code{c(nrow, ncol, 2)} of the same type as \code{src}, row 1 at the
@@ -113,7 +118,7 @@ and by default interpolated between pixels to within about \code{turn_error}
 degrees.  That is checked at sample points, not at every pixel, so with a
 loose bound (0.1) a few pixels beside a pole can be up to twice as far out.
 \code{turn_error = 0} computes it at every pixel, which takes most of the warp's
-time: 2 seconds or so for a million pixels.
+time: 2 seconds or so for a million pixels on one thread.
 
 Integer data is turned as it is, so a scale factor may be applied after,
 but not an offset: with one, unpack to double first.

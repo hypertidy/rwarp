@@ -89,6 +89,46 @@ test_that("vectors are the same on threads, turned to a bound or exactly", {
   }
 })
 
+test_that("a chunk's vectors are the same however its rows are shared out", {
+  ## 300 rows over the pole: several strips of the interpolated turn, the
+  ## last one short, at an offset that isn't a multiple of a strip
+  src <- field[, , 1:2] - 50
+  gt <- c(-4e6, 2.5e4, 0, 4e6, 0, -2.5e4)
+  off <- c(13L, 7L)
+  size <- c(150L, 300L)
+  plan <- warp_plan(ll, src_gt, src_dim, sp, gt, dst_off = off, dst_size = size,
+                    resample = "bilinear", nbands = 2L)
+  expect_length(plan[[1]], 1L)
+  ch <- plan[[1]][[1]]
+  w <- src[ch$src_yoff + seq_len(ch$src_ysize), ch$src_xoff + seq_len(ch$src_xsize), ]
+  for (e in c(0, 0.01)) {
+    f <- function(n) warp_exec(plan, reader(src), ll, src_gt, sp, gt, frame = "world",
+                               turn_error = e, threads = n)
+    a <- f(1)
+    for (n in c(2, 3, 8, 0)) expect_identical(f(n), a, label = paste(e, n))
+    ## and as warp_pair() has it, within the bound
+    p <- warp_pair(w, ll, src_gt, sp, gt, dst_size = size, dst_off = off, src_dim = src_dim,
+                   src_off = c(ch$src_xoff, ch$src_yoff), resample = "bilinear",
+                   scaling = "fixed", scale = c(ch$scale_x, ch$scale_y), turn_error = e)
+    expect_identical(is.na(a), is.na(p))
+    angle <- atan2(a[, , 1] * p[, , 2] - a[, , 2] * p[, , 1], a[, , 1] * p[, , 1] + a[, , 2] * p[, , 2])
+    expect_lt(max(abs(angle), na.rm = TRUE) * 180 / pi, if (e == 0) 1e-9 else 0.03)
+  }
+})
+
+test_that("warp_pair() gives the same on any number of threads", {
+  for (type in c("integer", "double")) for (e in c(0, 0.01)) for (frame in c("world", "index")) {
+    f <- function(n) warp_pair(as_type(field[, , 1:2] - 50, type), ll, src_gt, sp, dst_gt,
+                               dst_size = dst_dim, src_dim = src_dim, frame = frame,
+                               resample = "cubic", turn_error = e, threads = n)
+    a <- f(1)
+    expect_false(all(is.na(a)))
+    for (n in c(2, 5, 0)) expect_identical(f(n), a, label = paste(type, e, frame, n))
+  }
+  expect_error(warp_pair(field[, , 1:2], ll, src_gt, sp, dst_gt, dst_size = dst_dim, threads = -1), "threads")
+  expect_error(warp_pair(field[, , 1:2], "EPSG:nope", src_gt, sp, dst_gt, dst_size = dst_dim, threads = 4))
+})
+
 test_that("read_fn is called once a chunk, in the plan's order", {
   src <- field[, , 1, drop = FALSE]
   plan <- tiled("bilinear")

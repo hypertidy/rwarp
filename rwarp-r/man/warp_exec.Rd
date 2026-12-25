@@ -123,8 +123,6 @@ a large chunk is warped by several threads at once.  \code{read_fn} is still
 called for one chunk at a time, in the plan's order, as R runs on one
 thread, and up to \code{threads} source windows are held in memory.  Each thread
 sets up its own coordinate transformation, so a small warp gains nothing.
-With \code{frame}, a chunk's vectors are warped by one thread unless
-\code{turn_error = 0}, so threads help a plan of many chunks.
 }
 \examples{
 ## a smooth global field held in memory, warped to south polar
