@@ -4,6 +4,24 @@ All notable changes to rwarp. Dates are when the change reached `main`.
 
 ## 0.5.5 (unreleased)
 
+Vector fields right up to and over a pole: `turn::CartesianPair`.
+
+Upgrading from 0.5.4: nothing changes unless you call the new types.
+`warp_pair` and `TurnField` give the same values as before.
+
+### Added
+
+- `turn::CartesianPair` and `turn::CartesianTurn`, for `u` and `v` east and
+  north on a lon/lat source. The arrows are resampled as three-dimensional
+  vectors, then brought onto the map, both also on several threads
+  (`warp_par`, `new_par`). Next to a pole, where east and north change from
+  cell to cell, `warp_pair` with `Average` can be up to 180 degrees wrong,
+  and by degrees some cells further out; this is right to about 0.02 degrees
+  on the tests' flow. Nearest is better everywhere, by up to half a source
+  cell of longitude. The turn to 0.01 degrees over the polar cap takes
+  0.055 s for 1000x1000 pixels rather than 0.25, as its matrices are smooth
+  over the pole.
+
 ## 0.5.4 (2026-12-24)
 
 Vector fields on several threads: `turn::warp_pair_par` and

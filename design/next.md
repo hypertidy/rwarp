@@ -1,4 +1,4 @@
-# State and what's next (2026-12-25)
+# State and what's next (2026-12-26)
 
 Where rwarp stands after 0.5.4, and what to pick up. The
 long-term framing is in #52 and on the roadmap board
@@ -64,7 +64,9 @@ By the changelog's 0.5.1 to 0.5.4 sections:
   with pixels on the longitude seam and nodata per band fixed (#120),
   `TurnField::window` for a destination offset (#125, in 0.5.2),
   `TurnField::approx` (#128, in 0.5.3), and both steps on threads (#132,
-  in 0.5.4).
+  in 0.5.4). `CartesianPair` and `CartesianTurn` resample the arrows as
+  three-dimensional vectors, for a lon/lat source up to and over a pole
+  (in 0.5.5).
 - **rwarp-r**: `plan_windows()`, and `antimeridian.md` (#121). It moved
   to rwarp 0.5.1 on 2026-12-23, which brings #76's fix (#123), then to
   0.5.2, 0.5.3 and 0.5.4. Vector fields: `warp_pair()` for one window (#124),
@@ -98,9 +100,9 @@ By the changelog's 0.5.1 to 0.5.4 sections:
 
 ## Next, in order
 
-1. **Vectors next to a pole**: within a cell or two of one, a lon/lat
-   source's components should be resampled as three-dimensional
-   Cartesian ones, then turned (`src/turn.rs`; wxylib design m40).
+1. **Vectors over a pole in rwarp-r**: `CartesianPair` for `warp_pair()`
+   and `warp_exec(frame = "world")` from a lon/lat source, once 0.5.5 is
+   published.
 2. **`Weights::apply`'s `FracArea` running mean** with a folded table's
    negative weights: off by up to 0.14 in a few cells
    (`conservative.md` section 8). `apply_second_order` and `DestArea`
