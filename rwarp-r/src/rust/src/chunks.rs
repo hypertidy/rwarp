@@ -74,13 +74,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// Read chunks `0..n` in order, warp each as up to `per_chunk` bands of rows,
-/// and place them into `out`. At most `threads` chunks are held at once. The
+/// each a multiple of `whole` rows but a chunk's last, and place them into `out`. At most `threads` chunks are held at once. The
 /// calling thread warps through `t`; each other one through its own `build()`,
 /// as a transformer over libproj can't be shared.
 #[allow(clippy::too_many_arguments)]
 pub fn run<T, X, S>(
     n: usize,
     per_chunk: usize,
+    whole: usize,
     threads: usize,
     out: Vec<T>,
     mut read: impl FnMut(usize) -> Result<ChunkWork<T>, String>,
@@ -178,7 +179,7 @@ where
                 Err(_) => return fail("reading a chunk panicked".into()),
             };
             let rows = chunk.dst_size[1];
-            let per = rows.div_ceil(per_chunk).max(1);
+            let per = rows.div_ceil(per_chunk).max(1).next_multiple_of(whole);
             let bands: Vec<Range<usize>> = (0..rows).step_by(per).map(|r| r..(r + per).min(rows)).collect();
             if bands.is_empty() { continue; }
             chunk.left.store(bands.len(), Ordering::Release);

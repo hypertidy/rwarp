@@ -270,8 +270,6 @@ warp_plan <- function(
 #' called for one chunk at a time, in the plan's order, as R runs on one
 #' thread, and up to `threads` source windows are held in memory.  Each thread
 #' sets up its own coordinate transformation, so a small warp gains nothing.
-#' With `frame`, a chunk's vectors are warped by one thread unless
-#' `turn_error = 0`, so threads help a plan of many chunks.
 #'
 #' @param plan Chunk plan as returned by [warp_plan()].  A chunk without
 #'   `scale_x`/`scale_y` (a plan made by hand) uses a kernel scale of 1.
@@ -663,7 +661,7 @@ check_turn_error <- function(x) {
 #' degrees.  That is checked at sample points, not at every pixel, so with a
 #' loose bound (0.1) a few pixels beside a pole can be up to twice as far out.
 #' `turn_error = 0` computes it at every pixel, which takes most of the warp's
-#' time: 2 seconds or so for a million pixels.
+#' time: 2 seconds or so for a million pixels on one thread.
 #'
 #' Integer data is turned as it is, so a scale factor may be applied after,
 #' but not an offset: with one, unpack to double first.
@@ -728,7 +726,8 @@ warp_pair <- function(
     src_nodata  = NA,
     dst_nodata  = NA,
     max_error   = 0.125,
-    turn_error  = 0.01) {
+    turn_error  = 0.01,
+    threads     = 1L) {
   frame    <- match.arg(frame)
   resample <- match.arg(resample, pair_kernels)
   scaling  <- match.arg(scaling)
@@ -752,7 +751,8 @@ warp_pair <- function(
     frame,
     as.double(max_error), as.double(turn_error),
     resample, scaling, if (is.null(scale)) numeric(0) else as.double(scale),
-    nd(src_nodata), nd(dst_nodata)
+    nd(src_nodata), nd(dst_nodata),
+    thread_count(threads)
   )
 }
 

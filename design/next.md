@@ -1,6 +1,6 @@
-# State and what's next (2026-12-24)
+# State and what's next (2026-12-25)
 
-Where rwarp stands as 0.5.4 is prepared, and what to pick up. The
+Where rwarp stands after 0.5.4, and what to pick up. The
 long-term framing is in #52 and on the roadmap board
 (<https://github.com/orgs/hypertidy/projects/1>). The open decisions,
 with options and figures, are in [decisions.md](decisions.md).
@@ -10,7 +10,7 @@ This file is a snapshot, so replace it rather than append to it.
 
 | crate | version | date | what |
 |---|---|---|---|
-| rwarp | 0.5.4 | prepared 2026-12-24, not yet published | `warp_pair_par` and `TurnField::approx_par`, vectors on threads |
+| rwarp | 0.5.4 | 2026-12-24 | `warp_pair_par` and `TurnField::approx_par`, vectors on threads |
 | rwarp | 0.5.3 | 2026-12-24 | `TurnField::approx`, the turn interpolated to a given error |
 | rwarp | 0.5.2 | 2026-12-23 | `warp_pair` at a destination offset fixed; `TurnField::window` |
 | rwarp | 0.5.1 | 2026-12-23 | vector fields, view plans, polygon meshes, second order, adaptive footprints (see the changelog) |
@@ -28,7 +28,8 @@ This file is a snapshot, so replace it rather than append to it.
 (on `67eb7c4`, #99's merge) on 2026-11-18; `v0.5.1` (on
 `bffe266`, #122's merge) and `v0.5.2` (on `696f2c1`,
 #126's merge) on 2026-12-23; `v0.5.3` (on `9935015`, #129's merge)
-on 2026-12-24. `v0.5.4` goes on the commit 0.5.4 is published from.
+and `v0.5.4` (on `b66f917`, #133's merge) on 2026-12-24. Main is now
+0.5.5 (unreleased).
 
 ## Since 0.5.0
 
@@ -66,11 +67,14 @@ By the changelog's 0.5.1 to 0.5.4 sections:
   in 0.5.4).
 - **rwarp-r**: `plan_windows()`, and `antimeridian.md` (#121). It moved
   to rwarp 0.5.1 on 2026-12-23, which brings #76's fix (#123), then to
-  0.5.2 and 0.5.3. Vector fields: `warp_pair()` for one window (#124),
+  0.5.2, 0.5.3 and 0.5.4. Vector fields: `warp_pair()` for one window (#124),
   `warp_exec(frame = )` for a plan (#127), and `turn_error` for both,
   the interpolated turn: 0.01 degrees by default, 0 for exact (#130).
   `threads` for `warp_exec()` and `warp_buffer()` (#131): R reads on the calling
-  thread while the others warp (`rwarp-r/src/rust/src/chunks.rs`).
+  thread while the others warp (`rwarp-r/src/rust/src/chunks.rs`). Then
+  for `warp_pair()`, and for the vectors of one chunk in
+  `warp_exec(frame = )`, in strips of 64 rows so the values don't depend
+  on the threads.
 - **#76** fixed (#101): with `split_antimeridian`, a full-width window
   with no jump takes GDAL's fill ratio split again.
 
@@ -94,22 +98,19 @@ By the changelog's 0.5.1 to 0.5.4 sections:
 
 ## Next, in order
 
-1. **Vectors on threads in rwarp-r**: `threads` for `warp_pair()`, and a
-   chunk's vectors on several threads in `warp_exec(frame = )`, with
-   `TurnField::approx_par` and `warp_pair_par` once 0.5.4 is published.
-2. **Vectors next to a pole**: within a cell or two of one, a lon/lat
+1. **Vectors next to a pole**: within a cell or two of one, a lon/lat
    source's components should be resampled as three-dimensional
    Cartesian ones, then turned (`src/turn.rs`; wxylib design m40).
-3. **`Weights::apply`'s `FracArea` running mean** with a folded table's
+2. **`Weights::apply`'s `FracArea` running mean** with a folded table's
    negative weights: off by up to 0.14 in a few cells
    (`conservative.md` section 8). `apply_second_order` and `DestArea`
    aren't affected.
-4. **Second order near the poles**, where ESMF's three-dimensional method
+3. **Second order near the poles**, where ESMF's three-dimensional method
    is 1.6 times closer from a geodesic mesh.
-5. **Decisions**: none waiting. N2, N5 and C1 to C4 were decided on
+4. **Decisions**: none waiting. N2, N5 and C1 to C4 were decided on
    2026-11-19 (#111). N5 (#47) is built, and adaptive predicates weren't
    needed (see N5 in decisions.md).
-6. **The rest of controlledburn 0.3**: `burn_window` could replace
+5. **The rest of controlledburn 0.3**: `burn_window` could replace
    `Cutline::burn_window` (check the records are identical first) and
    split one large geometry into tiles for `burn_par`; `relate_cells`
    finds cells a polygon only touches.

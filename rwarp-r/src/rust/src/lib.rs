@@ -7,7 +7,7 @@ use chunks::{ChunkWork, Job};
 use rwarp::approx::ApproxTransformer;
 use rwarp::plan::{ChunkOptions, ChunkPlanner, ScaleOrigin};
 use rwarp::transform::GenImgProjTransformer;
-use rwarp::turn::{warp_pair, PairFrame, TurnField};
+use rwarp::turn::{warp_pair, warp_pair_par, PairFrame, TurnField};
 use rwarp::warp::{
     BandNodata, DataType, DstNodata, KernelScaling, ModeTies, Nodata, ResampleAlg, Sample,
     SourceBuffer, WarpOptions,
@@ -677,6 +677,10 @@ fn interleave<T: Copy>(v: Vec<T>, npix: usize, nb: usize) -> Vec<T> {
     out
 }
 
+/// The rows of a chunk turned at a time: `TurnField::approx` interpolates
+/// across blocks of up to 64 pixels.
+const TURN_ROWS: usize = 64;
+
 /// How each chunk's vectors are turned, for a vector pair.
 #[derive(Clone, Copy)]
 struct Turning<'a> {
@@ -709,14 +713,15 @@ fn exec_typed<T: RSample + Send + Sync>(
     let live: Vec<usize> = (0..a.chunks.len() / 8)
         .filter(|&k| a.chunks[k * 8 + 6] > 0 && a.chunks[k * 8 + 7] > 0)
         .collect();
-    // An interpolated turn depends on the window it is made for, so such a
-    // chunk is one job, and the values don't depend on the threads.
-    let per_chunk = match turning {
-        Some(v) if v.error > 0.0 => 1,
-        _ if a.threads == 1 => 1,
-        _ => (a.threads * 4).div_ceil(live.len().max(1)),
+    let per_chunk = if a.threads == 1 { 1 } else { (a.threads * 4).div_ceil(live.len().max(1)) };
+    // An interpolated turn depends on the window it is made for. So a chunk's
+    // is made in strips of TURN_ROWS from its first row, and a job is whole
+    // strips: the values don't depend on the threads.
+    let whole = match turning {
+        Some(v) if v.error > 0.0 => TURN_ROWS,
+        _ => 1,
     };
-    let warp_job = |t: &WindowTransformer, job: &Job<T>, turn: &mut Option<TurnField>| {
+    let warp_job = |t: &WindowTransformer, job: &Job<T>, turns: &mut Option<Vec<TurnField>>| {
         let c = &*job.chunk;
         let buf = SourceBuffer {
             data: c.data(nb), ncol: c.src_size[0], nrow: c.src_size[1], nbands: nb,
@@ -726,18 +731,25 @@ fn exec_typed<T: RSample + Send + Sync>(
         co.scaling = c.scale;
         co.dst_col_off = c.dst_off[0];
         co.dst_row_off = c.dst_off[1] + job.rows.start;
-        let (at, size) = ([co.dst_col_off, co.dst_row_off], [c.dst_size[0], job.rows.len()]);
-        match turning {
-            None => Ok(rwarp::warp::warp(t, &buf, size[0], size[1], &co)),
-            Some(v) => {
-                // the two chunks of an antimeridian gap share a turn
-                let turn = match turn.take() {
-                    Some(f) if f.offset() == at && f.size() == size => turn.insert(f),
-                    _ => turn.insert(turn_field(t.inner(), v.frame, at, size, v.error)?),
-                };
-                Ok(warp_pair(t, &buf, size[0], size[1], turn, &co))
+        let w = c.dst_size[0];
+        let Some(v) = turning else {
+            return Ok(rwarp::warp::warp(t, &buf, w, job.rows.len(), &co));
+        };
+        // This thread's last job's turns, kept as the two chunks of an
+        // antimeridian gap share them.
+        let turns = turns.get_or_insert_with(Vec::new);
+        turns.truncate(job.rows.len().div_ceil(TURN_ROWS));
+        let mut tile = Vec::with_capacity(w * job.rows.len() * nb);
+        for (i, r) in job.rows.clone().step_by(TURN_ROWS).enumerate() {
+            co.dst_row_off = c.dst_off[1] + r;
+            let (at, size) = ([co.dst_col_off, co.dst_row_off], [w, TURN_ROWS.min(job.rows.end - r)]);
+            if !turns.get(i).is_some_and(|f| f.offset() == at && f.size() == size) {
+                turns.truncate(i);
+                turns.push(turn_field(t.inner(), v.frame, at, size, v.error)?);
             }
+            tile.extend(warp_pair(t, &buf, w, size[1], &turns[i], &co));
         }
+        Ok(tile)
     };
     let origin = a.dst_off;
     let place = |out: &mut Vec<T>, job: &Job<T>, tile: &[T]| {
@@ -761,7 +773,7 @@ fn exec_typed<T: RSample + Send + Sync>(
         }
         Ok(ChunkWork::new(raw, [c[0], c[1]], [c[2], c[3]], [c[4], c[5]], [c[6], c[7]], KernelScaling::Fixed { x: sx, y: sy }))
     };
-    match chunks::run(live.len(), per_chunk, a.threads, out, read, t, build, warp_job, place) {
+    match chunks::run(live.len(), per_chunk, whole, a.threads, out, read, t, build, warp_job, place) {
         Ok(v) => v,
         Err(e) => throw_r_error(&e),
     }
@@ -924,13 +936,21 @@ fn try_window_transformer(
     dst_crs: &str, dst_gt: &[f64], dst_off: &[i32], dst_size: &[i32],
     max_error: f64,
 ) -> std::result::Result<WindowTransformer, String> {
-    let t = if src_dim.len() == 2 {
+    try_exact_transformer(src_crs, src_gt, src_dim, dst_crs, dst_gt, dst_off, dst_size)
+        .map(|t| ApproxTransformer::new(t, max_error))
+}
+
+/// [`try_window_transformer`]'s, before it is approximated.
+fn try_exact_transformer(
+    src_crs: &str, src_gt: &[f64], src_dim: &[i32],
+    dst_crs: &str, dst_gt: &[f64], dst_off: &[i32], dst_size: &[i32],
+) -> std::result::Result<GenImgProjTransformer, String> {
+    if src_dim.len() == 2 {
         let full = [(dst_off[0] + dst_size[0]) as usize, (dst_off[1] + dst_size[1]) as usize];
-        try_transformer_gdal(src_crs, src_gt, [src_dim[0] as usize, src_dim[1] as usize], dst_crs, dst_gt, full)?
+        try_transformer_gdal(src_crs, src_gt, [src_dim[0] as usize, src_dim[1] as usize], dst_crs, dst_gt, full)
     } else {
-        try_transformer(src_crs, src_gt, dst_crs, dst_gt)?
-    };
-    Ok(ApproxTransformer::new(t, max_error))
+        try_transformer(src_crs, src_gt, dst_crs, dst_gt)
+    }
 }
 
 type WindowTransformer = ApproxTransformer<GenImgProjTransformer>;
@@ -1047,6 +1067,13 @@ fn warp_buffer_rs(
 /// its slope is not the map's. The turn itself is interpolated, to about
 /// `max_error` degrees; 0 is exact at every pixel.
 fn turn_field(t: &GenImgProjTransformer, frame: &str, off: [usize; 2], size: [usize; 2], max_error: f64) -> std::result::Result<TurnField, String> {
+    let (frame, dst_gt, dst_geographic) = turn_frame(t, frame)?;
+    Ok(TurnField::approx(t, frame, dst_gt, dst_geographic, off, size, max_error))
+}
+
+/// What a turn needs besides the transformer: the components' frame, the
+/// destination's geotransform, and whether that is longitude/latitude.
+fn turn_frame(t: &GenImgProjTransformer, frame: &str) -> std::result::Result<(PairFrame, [f64; 6], bool), String> {
     let (src_gt, dst_gt) = t.geotransforms();
     let (Some(src_geographic), Some(dst_geographic)) = t.geographic() else {
         return Err("can't tell whether src_crs and dst_crs are longitude/latitude".into());
@@ -1056,7 +1083,7 @@ fn turn_field(t: &GenImgProjTransformer, frame: &str, off: [usize; 2], size: [us
         "index" => PairFrame::Index,
         _ => return Err(format!("unsupported frame: {}", frame)),
     };
-    Ok(TurnField::approx(t, frame, dst_gt, dst_geographic, off, size, max_error))
+    Ok((frame, dst_gt, dst_geographic))
 }
 
 /// Internal: the warp and turn behind the R function warp_pair().
@@ -1072,14 +1099,21 @@ fn warp_pair_rs(
     turn_error: f64,
     resample: &str, scaling: &str, scale: &[f64],
     src_nodata: &[f64], dst_nodata: &[f64],
+    threads: i32,
 ) -> Robj {
+    let threads = thread_count(threads);
     let size = two(src_size, "src_size");
     let off = two(src_off, "src_off");
     let [w, h] = two(dst_size, "dst_size");
     let doff = two(dst_off, "dst_off");
-    let t = try_window_transformer(src_crs, src_gt, src_dim, dst_crs, dst_gt, dst_off, dst_size, max_error)
+    let exact = || try_exact_transformer(src_crs, src_gt, src_dim, dst_crs, dst_gt, dst_off, dst_size);
+    let build = || exact().map(|t| ApproxTransformer::new(t, max_error));
+    let turn = exact()
+        .and_then(|t| turn_frame(&t, frame))
+        .and_then(|(frame, dst_gt, geographic)| {
+            TurnField::approx_par(exact, frame, dst_gt, geographic, doff, [w, h], turn_error, threads)
+        })
         .unwrap_or_else(|e| throw_r_error(&e));
-    let turn = turn_field(t.inner(), frame, doff, [w, h], turn_error).unwrap_or_else(|e| throw_r_error(&e));
 
     let mut o = WarpOptions::default();
     o.alg = resample_alg(resample);
@@ -1092,7 +1126,8 @@ fn warp_pair_rs(
             o.dst_nodata = dst_nodata_opt::<$t>(dst_nodata);
             let data = buffer_data::<$t>(&src, size, 2);
             let buf = SourceBuffer { data: &data, ncol: size[0], nrow: size[1], nbands: 2, col_off: off[0], row_off: off[1] };
-            to_r_array(warp_pair(&t, &buf, w, h, &turn, &o), w, h, 2)
+            let v = warp_pair_par(build, &buf, w, h, &turn, &o, threads).unwrap_or_else(|e| throw_r_error(&e));
+            to_r_array(v, w, h, 2)
         }};
     }
     match src.rtype() {
