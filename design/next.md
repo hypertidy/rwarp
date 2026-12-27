@@ -1,6 +1,6 @@
-# State and what's next (2026-12-26)
+# State and what's next (2026-12-27)
 
-Where rwarp stands after 0.5.4, and what to pick up. The
+Where rwarp stands as 0.5.5 is prepared, and what to pick up. The
 long-term framing is in #52 and on the roadmap board
 (<https://github.com/orgs/hypertidy/projects/1>). The open decisions,
 with options and figures, are in [decisions.md](decisions.md).
@@ -10,6 +10,7 @@ This file is a snapshot, so replace it rather than append to it.
 
 | crate | version | date | what |
 |---|---|---|---|
+| rwarp | 0.5.5 | prepared 2026-12-27, not yet published | `CartesianPair` and `CartesianTurn`, vectors over a pole |
 | rwarp | 0.5.4 | 2026-12-24 | `warp_pair_par` and `TurnField::approx_par`, vectors on threads |
 | rwarp | 0.5.3 | 2026-12-24 | `TurnField::approx`, the turn interpolated to a given error |
 | rwarp | 0.5.2 | 2026-12-23 | `warp_pair` at a destination offset fixed; `TurnField::window` |
@@ -28,12 +29,12 @@ This file is a snapshot, so replace it rather than append to it.
 (on `67eb7c4`, #99's merge) on 2026-11-18; `v0.5.1` (on
 `bffe266`, #122's merge) and `v0.5.2` (on `696f2c1`,
 #126's merge) on 2026-12-23; `v0.5.3` (on `9935015`, #129's merge)
-and `v0.5.4` (on `b66f917`, #133's merge) on 2026-12-24. Main is now
-0.5.5 (unreleased).
+and `v0.5.4` (on `b66f917`, #133's merge) on 2026-12-24. `v0.5.5` goes on the
+commit 0.5.5 is published from.
 
 ## Since 0.5.0
 
-By the changelog's 0.5.1 to 0.5.4 sections:
+By the changelog's 0.5.1 to 0.5.5 sections:
 
 - **Curvilinear stage 5 (#38, closed 2026-11-18)**, 5a and 5b in
   `curvilinear-frontend.md`: `Footprint::Adaptive` and
@@ -66,7 +67,7 @@ By the changelog's 0.5.1 to 0.5.4 sections:
   `TurnField::approx` (#128, in 0.5.3), and both steps on threads (#132,
   in 0.5.4). `CartesianPair` and `CartesianTurn` resample the arrows as
   three-dimensional vectors, for a lon/lat source up to and over a pole
-  (in 0.5.5).
+  (#135, in 0.5.5).
 - **rwarp-r**: `plan_windows()`, and `antimeridian.md` (#121). It moved
   to rwarp 0.5.1 on 2026-12-23, which brings #76's fix (#123), then to
   0.5.2, 0.5.3 and 0.5.4. Vector fields: `warp_pair()` for one window (#124),
