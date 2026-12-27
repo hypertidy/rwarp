@@ -41,6 +41,42 @@ it instead, to about 0.01 degrees here:
 threads, with the same values. Each thread builds a transformer, so this
 pays for an exact turn, near a pole, or on a large target.
 
+## Over a pole
+
+Next to a pole, east and north point different ways from one lon/lat cell to
+the next. `warp_pair` resamples the components before it turns them, so a
+kernel that spans many longitudes there mixes different axes.
+`CartesianPair` resamples the arrows as three-dimensional vectors instead:
+
+```rust,ignore
+use rwarp::turn::{CartesianPair, CartesianTurn};
+
+let opts = WarpOptions::new(ResampleAlg::Average);
+let turn = CartesianTurn::for_gen_img(&t, [0, 0], [ncol, nrow], 0.01).expect("a lon/lat source");
+let uv: Vec<f32> = CartesianPair::new(&src, src_gt, &opts).warp(&t, &turn, &opts);
+```
+
+The largest error in direction, in degrees, for a flow straight over the
+south pole on a 0.25 degree grid, warped to 25 km pixels in EPSG:3031:
+
+| Distance from the pole | Average, `warp_pair` | Average, `CartesianPair` | Nearest, `warp_pair` | Nearest, `CartesianPair` |
+|---|---|---|---|---|
+| under 50 km | 180 | 0.00 | 0.13 | 0.00 |
+| 50 to 100 km | 2.1 | 0.00 | 0.13 | 0.00 |
+| 100 to 200 km | 0.7 | 0.00 | 0.13 | 0.00 |
+| 500 to 1200 km | 0.1 | 0.02 | 0.14 | 0.02 |
+
+Bilinear is within 0.02 degrees both ways here. `warp_pair` can still be half
+a source cell of longitude out where the source's columns end, as at 180
+degrees.
+
+It needs a lon/lat source with `u` east and `v` north. Its turn is as quick
+over a pole as elsewhere: 0.055 s at 0.01 degrees for the polar cap above,
+rather than 0.25. The warp has three bands rather than two, and takes about a
+quarter to a third longer. The mean of arrows that point different ways is
+shorter than they are, and on a coarse grid that includes the earth's
+curvature: 4e-5 of the speed on a 1 degree grid, 1e-3 on 5 degrees.
+
 ## Which way the components point
 
 `PairFrame` says what `u` and `v` mean on the source:
@@ -71,9 +107,9 @@ Both take `threads`, with the same values on any number.
 
 ## Limits
 
-- **Next to a pole.** The components are resampled before they are turned.
-  Within a cell or two of a pole, east and north on a lon/lat source turn
-  quickly, and a kernel there averages arrows measured along different axes.
+- **Next to a pole**, `warp_pair` resamples components measured along
+  different axes. Use `CartesianPair` ([above](#over-a-pole)), which the R
+  package doesn't yet.
 - **Geolocation arrays.** The turn is as accurate as the arrays' own
   interpolation: within 0.4 degrees on a 25 km polar grid, more within ten
   cells of the pole. With a CRS it is within 1e-4 degrees.

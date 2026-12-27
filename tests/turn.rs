@@ -6,7 +6,7 @@
 use rwarp::crs::crs_pair;
 use rwarp::geoloc_transform::{GenImgGeolocTransformer, GeolocArrays, GeolocConvention, GeolocOptions, PixelGeo};
 use rwarp::transform::{GenImgProjTransformer, Transformer};
-use rwarp::turn::{warp_pair, warp_pair_par, PairFrame, TurnField};
+use rwarp::turn::{warp_pair, warp_pair_par, CartesianPair, CartesianTurn, PairFrame, TurnField};
 use rwarp::warp::{DstNodata, KernelScaling, Nodata, ResampleAlg, SourceBuffer, WarpOptions};
 
 /// Signed difference of two angles in degrees, in [-180, 180).
@@ -443,24 +443,30 @@ fn approximate_turn_is_within_its_bound() {
     }
 }
 
+/// A transformer that counts the points it transforms.
+struct Counting {
+    t: GenImgProjTransformer,
+    n: std::cell::Cell<usize>,
+}
+
+impl Transformer for Counting {
+    fn transform(&self, dst_to_src: bool, x: &mut [f64], y: &mut [f64]) -> Vec<bool> {
+        self.n.set(self.n.get() + x.len());
+        self.t.transform(dst_to_src, x, y)
+    }
+}
+
 /// It is worth having: a small part of the transforms the exact turn makes.
 #[test]
 fn approximate_turn_transforms_few_points() {
-    struct Count<'a>(&'a GenImgProjTransformer, std::cell::Cell<usize>);
-    impl Transformer for Count<'_> {
-        fn transform(&self, dst_to_src: bool, x: &mut [f64], y: &mut [f64]) -> Vec<bool> {
-            self.1.set(self.1.get() + x.len());
-            self.0.transform(dst_to_src, x, y)
-        }
-    }
     let dst_gt = [1e6, 1e4, 0.0, 3e6, 0.0, -1e4];
     let t = GenImgProjTransformer::new("EPSG:4326", LL_GT, "EPSG:3031", dst_gt).unwrap();
-    let c = Count(&t, Default::default());
+    let c = Counting { t, n: Default::default() };
     let frame = PairFrame::World { src_gt: LL_GT, src_geographic: true };
     TurnField::new(&c, frame, dst_gt, false, [256, 256]);
-    let exact = c.1.replace(0);
+    let exact = c.n.replace(0);
     TurnField::approx(&c, frame, dst_gt, false, [0, 0], [256, 256], 0.01);
-    let approx = c.1.get();
+    let approx = c.n.get();
     assert!(approx * 5 < exact, "{approx} points against {exact}");
 }
 
@@ -538,4 +544,223 @@ fn warp_pair_on_threads_is_the_same() {
             }
         }
     }
+}
+
+/// A flow straight across the earth's axis, `u` and `v` at each cell of a
+/// global 1 degree grid: one vector in earth-centred axes, less its part
+/// normal to the ground.
+fn across(ncol: usize, nrow: usize) -> Vec<f64> {
+    let mut uv = Vec::new();
+    for row in 0..nrow {
+        for col in 0..ncol {
+            let lon = (-180.0 + (col as f64 + 0.5) * 360.0 / ncol as f64).to_radians();
+            let lat = (90.0 - (row as f64 + 0.5) * 180.0 / nrow as f64).to_radians();
+            uv.extend([-lon.sin(), -lat.sin() * lon.cos()]);
+        }
+    }
+    uv
+}
+
+/// The largest error in direction (degrees) and speed of `uv` on an EPSG:3031
+/// (`north` false) or EPSG:3413 grid, for the flow of [`across`], over pixels
+/// within `r` metres of the pole.
+fn across_error(uv: &[f64], gt: [f64; 6], n: usize, north: bool, r: f64) -> (f64, f64) {
+    let (_, to_ll) = crs_pair(if north { "EPSG:3413" } else { "EPSG:3031" }, "EPSG:4326").unwrap();
+    let (mut turn, mut speed) = (0.0f64, 0.0f64);
+    for row in 0..n {
+        for col in 0..n {
+            let (x, y) = (gt[0] + (col as f64 + 0.5) * gt[1], gt[3] + (row as f64 + 0.5) * gt[5]);
+            if x.hypot(y) > r || x.hypot(y) < 1e-6 {
+                continue;
+            }
+            let (lon, lat) = to_ll.convert(x, y).unwrap();
+            let (l, p) = (lon.to_radians(), lat.to_radians());
+            let (u, v) = (-l.sin(), -p.sin() * l.cos());
+            // closed form: east's map angle is lon + 45 in the north, -lon in
+            // the south, and north is a quarter turn on from it
+            let east = if north { lon + 45.0 } else { -lon };
+            let want = east + v.atan2(u).to_degrees();
+            let got = &uv[2 * (row * n + col)..][..2];
+            turn = turn.max(dang(got[1].atan2(got[0]).to_degrees(), want).abs());
+            speed = speed.max((got[0].hypot(got[1]) - u.hypot(v)).abs());
+        }
+    }
+    (turn, speed)
+}
+
+/// Over both poles, where east and north differ from one source cell to the
+/// next: vectors keep their direction and speed, with every kernel. Turning
+/// the resampled components can't, where a footprint goes round the pole.
+#[test]
+fn cartesian_over_the_poles() {
+    let uv = across(360, 180);
+    let src = SourceBuffer { data: &uv[..], ncol: 360, nrow: 180, nbands: 2, col_off: 0, row_off: 0 };
+    let src_gt = [-180.0, 1.0, 0.0, 90.0, 0.0, -1.0];
+    for (crs, north) in [("EPSG:3031", false), ("EPSG:3413", true)] {
+        // an odd size has a pixel on the pole itself
+        for n in [30, 31] {
+            let gt = [-3e5, 6e5 / n as f64, 0.0, 3e5, 0.0, -6e5 / n as f64];
+            let t = GenImgProjTransformer::new("EPSG:4326", src_gt, crs, gt).unwrap().with_source_size([360, 180]);
+            for alg in [ResampleAlg::NearestNeighbour, ResampleAlg::Bilinear, ResampleAlg::Cubic, ResampleAlg::Average] {
+                let o = WarpOptions::new(alg);
+                for max_error in [0.0, 0.01] {
+                    let turn = CartesianTurn::for_gen_img(&t, [0, 0], [n, n], max_error).unwrap();
+                    let out: Vec<f64> = CartesianPair::new(&src, src_gt, &o).warp(&t, &turn, &o);
+                    let (angle, speed) = across_error(&out, gt, n, north, 3e5);
+                    assert!(angle < 0.03 && speed < 2e-3, "{crs} {n} {alg:?} {max_error}: {angle} degrees, {speed}");
+                }
+                if alg == ResampleAlg::Average {
+                    let old = warp_pair(&t, &src, n, n, &TurnField::for_gen_img(&t, [n, n]).unwrap(), &o);
+                    assert!(across_error(&old, gt, n, north, 3e5).0 > 10.0);
+                }
+            }
+        }
+    }
+}
+
+/// Where east and north turn little, both ways of warping a pair agree: onto
+/// a lon/lat grid across the antimeridian, a grid in another projection, and
+/// from geotransforms with the rows the other way up or longitudes past 180.
+#[test]
+fn cartesian_agrees_away_from_the_poles() {
+    let mut worst: f64 = 0.0;
+    for (src_gt, crs, gt) in [
+        ([-180.0, 1.0, 0.0, 90.0, 0.0, -1.0], "EPSG:4326", [-180.0, 4.0, 0.0, 60.0, 0.0, -4.0]),
+        ([0.0, 1.0, 0.0, 90.0, 0.0, -1.0], "EPSG:4326", [0.0, 4.0, 0.0, 60.0, 0.0, -4.0]),
+        ([0.0, 1.0, 0.0, -90.0, 0.0, 1.0], "EPSG:3857", [-1.9e7, 4e5, 0.0, 8e6, 0.0, -4e5]),
+        ([0.0, 1.0, 0.0, 90.0, 0.0, -1.0], "+proj=laea +lat_0=-17 +lon_0=180", [-3e6, 1.5e5, 0.0, 3e6, 0.0, -1.5e5]),
+    ] {
+        let size = [if crs == "EPSG:4326" { 90 } else { 40 }, 30];
+        let mut uv = Vec::new();
+        for row in 0..180 {
+            for col in 0..360 {
+                let lon = (src_gt[0] + (col as f64 + 0.5) * src_gt[1]).to_radians();
+                let lat = (src_gt[3] + (row as f64 + 0.5) * src_gt[5]).to_radians();
+                uv.extend([1.0 + 0.3 * (2.0 * lon).sin(), 0.5 * lat.cos() + 0.2 * lon.cos()]);
+            }
+        }
+        let src = SourceBuffer { data: &uv[..], ncol: 360, nrow: 180, nbands: 2, col_off: 0, row_off: 0 };
+        let t = GenImgProjTransformer::new("EPSG:4326", src_gt, crs, gt).unwrap().with_source_size([360, 180]);
+        let o = WarpOptions::new(ResampleAlg::Bilinear).with_scaling(KernelScaling::Point);
+        let a = warp_pair(&t, &src, size[0], size[1], &TurnField::for_gen_img(&t, size).unwrap(), &o);
+        let turn = CartesianTurn::for_gen_img(&t, [0, 0], size, 0.0).unwrap();
+        let b: Vec<f64> = CartesianPair::new(&src, src_gt, &o).warp(&t, &turn, &o);
+        let mut n = 0;
+        for (i, (a, b)) in a.chunks(2).zip(b.chunks(2)).enumerate() {
+            assert_eq!(a[0].is_nan(), b[0].is_nan(), "{crs} pixel {i}");
+            if a[0].is_nan() {
+                continue;
+            }
+            worst = worst.max((a[0] - b[0]).hypot(a[1] - b[1]));
+            n += 1;
+        }
+        assert!(n > size[0] * size[1] * 9 / 10, "{crs}: {n}");
+    }
+    // at the seam the kernel has cells on one side only, half a cell off
+    assert!(worst < 0.02, "worst difference {worst}");
+}
+
+/// A window of the source and one of the destination, missing values, integer
+/// data, and threads.
+#[test]
+fn cartesian_windows_missing_and_threads() {
+    let src_gt = [-180.0, 1.0, 0.0, 90.0, 0.0, -1.0];
+    let gt = [-4e6, 5e4, 0.0, 4e6, 0.0, -5e4];
+    let build = || Ok(GenImgProjTransformer::new("EPSG:4326", src_gt, "EPSG:3031", gt)?.with_source_size([360, 180]));
+    let t = build().unwrap();
+    let mut uv: Vec<i16> = across(360, 180).iter().map(|v| (v * 1000.0).round() as i16).collect();
+    let nd = [-999, -888];
+    // the south polar rows, with one or both components missing in places
+    for i in (0..360 * 180).step_by(7) {
+        uv[2 * i + (i / 7) % 2] = nd[(i / 7) % 2];
+    }
+    let whole = SourceBuffer { data: &uv[..], ncol: 360, nrow: 180, nbands: 2, col_off: 0, row_off: 0 };
+    let part = SourceBuffer { data: &uv[2 * 360 * 120..], ncol: 360, nrow: 60, nbands: 2, col_off: 0, row_off: 120 };
+    let turn = CartesianTurn::for_gen_img(&t, [0, 0], [160, 160], 0.01).unwrap();
+    let window = CartesianTurn::for_gen_img(&t, [40, 50], [70, 90], 0.0).unwrap();
+    assert_eq!((window.offset(), window.size()), ([40, 50], [70, 90]));
+    let exact = CartesianTurn::for_gen_img(&t, [0, 0], [160, 160], 0.0).unwrap();
+    for alg in [ResampleAlg::NearestNeighbour, ResampleAlg::Bilinear, ResampleAlg::Average] {
+        let o = WarpOptions::new(alg).with_scaling(KernelScaling::Point).with_src_nodata(Nodata::PerBand(vec![-999.0, -888.0]));
+        let pair = CartesianPair::new(&part, src_gt, &o);
+        let a: Vec<i16> = pair.warp(&t, &turn, &o);
+        // the same from the whole source
+        assert!(a == CartesianPair::new(&whole, src_gt, &o).warp::<i16>(&t, &turn, &o), "{alg:?}");
+        // both components or neither, where warp_pair has them
+        let old = warp_pair(&t, &part, 160, 160, &TurnField::for_gen_img(&t, [160, 160]).unwrap(), &o);
+        let mut missing = 0;
+        for (a, b) in a.chunks(2).zip(old.chunks(2)) {
+            assert_eq!(a[0] == -999, a[1] == -888);
+            assert_eq!(a[0] == -999, b[0] == -999);
+            missing += (a[0] == -999) as usize;
+        }
+        assert!(missing > 0 && missing < 160 * 160 / 2, "{alg:?}: {missing}");
+        // floats without a nodata value to write are NaN
+        let f: Vec<f32> = pair.warp(&t, &turn, &o.clone().with_dst_nodata(DstNodata::None));
+        assert!(f.chunks(2).zip(a.chunks(2)).all(|(f, a)| f[0].is_nan() == (a[0] == -999) && f[0].is_nan() == f[1].is_nan()));
+        // part of the target is part of the whole
+        let all: Vec<f64> = pair.warp(&t, &exact, &o);
+        let some: Vec<f64> = pair.warp(&t, &window, &o.clone().with_dst_offset(40, 50));
+        for row in 0..90 {
+            let at = 2 * ((row + 50) * 160 + 40);
+            assert!(some[2 * row * 70..][..140] == all[at..][..140], "{alg:?} row {row}");
+        }
+        for max_error in [0.0, 0.01] {
+            let one = if max_error == 0.0 { &exact } else { &turn };
+            let want: Vec<i16> = pair.warp(&t, one, &o);
+            for threads in [1, 3, 0] {
+                assert!(pair.warp_par::<i16, _>(build, one, &o, threads).unwrap() == want, "{alg:?} {threads}");
+            }
+        }
+    }
+    for one in [&exact, &turn] {
+        let max_error = if std::ptr::eq(one, &turn) { 0.01 } else { 0.0 };
+        for threads in [1, 3, 0] {
+            let par = CartesianTurn::new_par(build, src_gt, gt, false, [0, 0], [160, 160], max_error, threads).unwrap();
+            assert!((0..160 * 160).all(|i| {
+                let bits = |t: &CartesianTurn| t.matrix(i % 160, i / 160).map(|r| r.map(f64::to_bits));
+                bits(&par) == bits(one)
+            }));
+        }
+    }
+    // a projected source has no east and north to go by
+    let t = GenImgProjTransformer::new("EPSG:3031", gt, "EPSG:3857", gt).unwrap();
+    assert!(CartesianTurn::for_gen_img(&t, [0, 0], [2, 2], 0.0).is_none());
+}
+
+/// Over the pole the matrices are smooth, where east and north turn: to the
+/// same bound they need far fewer exact ones.
+#[test]
+fn cartesian_turn_is_smooth_over_the_pole() {
+    let n = 256;
+    let gt = [-1e6, 2e6 / n as f64, 0.0, 1e6, 0.0, -2e6 / n as f64];
+    let t = GenImgProjTransformer::new("EPSG:4326", LL_GT, "EPSG:3031", gt).unwrap();
+    let c = Counting { t, n: Default::default() };
+    let turn = CartesianTurn::new(&c, LL_GT, gt, false, [0, 0], [n, n], 0.01);
+    let cartesian = c.n.replace(0);
+    let frame = PairFrame::World { src_gt: LL_GT, src_geographic: true };
+    TurnField::approx(&c, frame, gt, false, [0, 0], [n, n], 0.01);
+    let plain = c.n.get();
+    assert!(cartesian * 10 < plain, "{cartesian} points against {plain}");
+    // and are within the bound of the exact ones
+    let exact = CartesianTurn::new(&c.t, LL_GT, gt, false, [0, 0], [n, n], 0.0);
+    for i in 0..n * n {
+        let (a, b) = (turn.matrix(i % n, i / n), exact.matrix(i % n, i / n));
+        // along the first row of `b`, which is tangent to the earth
+        let on = |m: [[f64; 3]; 2]| {
+            let d = m.map(|r| r.iter().zip(&b[0]).map(|(x, y)| x * y).sum::<f64>());
+            d[1].atan2(d[0]).to_degrees()
+        };
+        assert!(dang(on(a), on(b)).abs() < 0.0125, "pixel {i}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "each component on its own")]
+fn cartesian_takes_no_mode() {
+    let t = GenImgProjTransformer::new("EPSG:4326", LL_GT, "EPSG:3031", SOUTH_GT).unwrap();
+    let turn = CartesianTurn::for_gen_img(&t, [0, 0], [2, 2], 0.0).unwrap();
+    let src = SourceBuffer { data: &[0.0f32; 8], ncol: 2, nrow: 2, nbands: 2, col_off: 0, row_off: 0 };
+    let o = WarpOptions::new(ResampleAlg::Mode);
+    let _: Vec<f32> = CartesianPair::new(&src, LL_GT, &o).warp(&t, &turn, &o);
 }
